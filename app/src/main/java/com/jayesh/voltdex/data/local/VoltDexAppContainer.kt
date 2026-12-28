@@ -9,6 +9,7 @@ import com.jayesh.voltdex.data.repository.ProductRepository
 import com.jayesh.voltdex.data.repository.UserPreferencesRepository
 import com.jayesh.voltdex.data.sync.CatalogueSyncEngine
 import com.jayesh.voltdex.data.sync.CatalogueSyncScheduler
+import com.jayesh.voltdex.data.sync.FirebaseSyncManager
 import okhttp3.OkHttpClient
 
 class VoltDexAppContainer private constructor(context: Context) {
@@ -53,8 +54,16 @@ class VoltDexAppContainer private constructor(context: Context) {
         )
     }
 
+    val firebaseSyncManager: FirebaseSyncManager by lazy {
+        FirebaseSyncManager(appContext)
+    }
+
     val catalogueSyncScheduler: CatalogueSyncScheduler by lazy {
-        CatalogueSyncScheduler(appContext, catalogueSyncEngine)
+        CatalogueSyncScheduler(
+            context = appContext,
+            syncEngine = catalogueSyncEngine,
+            firebaseSyncManager = firebaseSyncManager
+        )
     }
 
     companion object {

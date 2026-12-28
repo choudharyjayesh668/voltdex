@@ -16,11 +16,17 @@ class CatalogueSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val engine = VoltDexAppContainer.getInstance(applicationContext).catalogueSyncEngine
-        return mapOutcomeToWorkerResult(
-            outcome = engine.sync(isManualTrigger = false),
-            runAttemptCount = runAttemptCount
+        val container = VoltDexAppContainer.getInstance(applicationContext)
+        val engine = container.catalogueSyncEngine
+        val outcome = container.catalogueSyncScheduler.hintCoordinator.runCoalescedSync(
+            runAttemptCount = runAttemptCount,
+            syncBlock = { engine.sync(isManualTrigger = false) }
         )
+        return when (outcome) {
+            CoalescedWorkerOutcome.SUCCESS -> Result.success()
+            CoalescedWorkerOutcome.RETRY -> Result.retry()
+            CoalescedWorkerOutcome.FAILURE -> Result.failure()
+        }
     }
 
     companion object {

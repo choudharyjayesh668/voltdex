@@ -29,19 +29,28 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Coordinates automatic catalogue sync triggers without polling or duplicate workers:
  * - App launch (periodic work has an initial delay so it does not duplicate the launch check)
  * - Foreground return (throttled to 5 minutes, bypassed when recovering from offline failure)
- * - Connectivity recovery after an offline failure
+ * - Connectivity recovery after an offline failure or pending remote hint
  * - Unique periodic WorkManager job (minimum 15-minute interval; best-effort delivery)
- * - Clean [CatalogueSyncTrigger] extension point for future FCM version hints
+ * - Silent FCM version hints and deleted-message callbacks via [CatalogueSyncTrigger]
  */
 class CatalogueSyncScheduler(
     context: Context,
-    private val syncEngine: CatalogueSyncEngine
+    private val syncEngine: CatalogueSyncEngine,
+    private val firebaseSyncManager: FirebaseSyncManager? = null,
+    hintStore: PendingSyncHintStore = SharedPrefsPendingSyncHintStore(context)
 ) : CatalogueSyncTrigger {
 
     private val appContext = context.applicationContext
     private val workManager = WorkManager.getInstance(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val registered = AtomicBoolean(false)
+
+    internal val hintCoordinator = SyncHintCoordinator(
+        store = hintStore,
+        knownLocalVersion = { syncEngine.syncState.value.catalogueVersion },
+        enqueueOneTimeSync = { enqueueOneTimeSync(ExistingWorkPolicy.KEEP) },
+        scheduleFollowUpSync = { enqueueOneTimeSync(ExistingWorkPolicy.APPEND_OR_REPLACE) }
+    )
 
     @Volatile
     private var lastForegroundTriggerMs = 0L
@@ -56,11 +65,12 @@ class CatalogueSyncScheduler(
         schedulePeriodicSync()
         registerLifecycleObserver()
         registerNetworkCallback()
+        firebaseSyncManager?.ensureSubscribedAsync()
 
         scope.launch {
             syncEngine.hydrateStateFromDb()
             lastForegroundTriggerMs = System.currentTimeMillis()
-            syncEngine.sync(isManualTrigger = false)
+            runTrackedSync(isManualTrigger = false)
         }
     }
 
@@ -81,7 +91,7 @@ class CatalogueSyncScheduler(
         )
     }
 
-    fun enqueueOneTimeSync() {
+    fun enqueueOneTimeSync(policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
         val request = OneTimeWorkRequestBuilder<CatalogueSyncWorker>()
             .setConstraints(connectedConstraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
@@ -89,38 +99,54 @@ class CatalogueSyncScheduler(
 
         workManager.enqueueUniqueWork(
             ONE_TIME_WORK_NAME,
-            ExistingWorkPolicy.KEEP,
+            policy,
             request
         )
     }
 
     fun triggerManualCheck() {
+        firebaseSyncManager?.ensureSubscribedAsync()
         scope.launch {
             lastForegroundTriggerMs = System.currentTimeMillis()
-            syncEngine.sync(isManualTrigger = true)
+            runTrackedSync(isManualTrigger = true)
         }
     }
 
     /**
-     * Future Firebase Cloud Messaging integration point.
-     * A `FirebaseMessagingService` can invoke this when receiving a silent catalogue-version push.
+     * Handles a validated silent FCM catalogue-version hint by persisting it durably and
+     * requesting a regular network-constrained WorkManager sync.
      */
     override fun onRemoteVersionHint(versionHint: Long) {
-        val currentVersion = syncEngine.syncState.value.catalogueVersion ?: -1L
-        if (versionHint > currentVersion) {
-            enqueueOneTimeSync()
-        }
+        hintCoordinator.onVersionHint(versionHint)
+    }
+
+    /**
+     * Handles FCM deleted-message notifications by persisting a force-sync marker and
+     * scheduling a regular WorkManager sync to reconcile with the backend.
+     */
+    override fun onRemoteMessagesDeleted() {
+        hintCoordinator.onMessagesDeleted()
+    }
+
+    private suspend fun runTrackedSync(isManualTrigger: Boolean) {
+        val snapshot = hintCoordinator.captureSnapshot()
+        val result = syncEngine.sync(isManualTrigger = isManualTrigger)
+        hintCoordinator.onExternalSyncResult(snapshot, result)
     }
 
     private fun registerLifecycleObserver() {
         try {
             ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
+                    firebaseSyncManager?.ensureSubscribedAsync()
                     val now = System.currentTimeMillis()
-                    if (syncEngine.needsReconnectSync || now - lastForegroundTriggerMs >= FOREGROUND_THROTTLE_MS) {
+                    if (syncEngine.needsReconnectSync ||
+                        hintCoordinator.hasPendingWork() ||
+                        now - lastForegroundTriggerMs >= FOREGROUND_THROTTLE_MS
+                    ) {
                         lastForegroundTriggerMs = now
                         scope.launch {
-                            syncEngine.sync(isManualTrigger = false)
+                            runTrackedSync(isManualTrigger = false)
                         }
                     }
                 }
@@ -141,8 +167,13 @@ class CatalogueSyncScheduler(
             connectivityManager.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     FailedImageTracker.clear()
-                    if (syncEngine.needsReconnectSync) {
+                    if (syncEngine.needsReconnectSync || hintCoordinator.hasPendingWork()) {
                         enqueueOneTimeSync()
+                    }
+                    if (firebaseSyncManager?.status == FirebaseSyncStatus.READY_PENDING_SUBSCRIPTION ||
+                        firebaseSyncManager?.status == FirebaseSyncStatus.UNAVAILABLE_PLAY_SERVICES
+                    ) {
+                        firebaseSyncManager.ensureSubscribedAsync()
                     }
                 }
             })
