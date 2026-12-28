@@ -49,6 +49,7 @@ import com.jayesh.voltdex.ui.components.DemoDataBadge
 import com.jayesh.voltdex.ui.components.ErrorStateView
 import com.jayesh.voltdex.ui.components.LoadingStateView
 import com.jayesh.voltdex.ui.components.RecentSearchesSheet
+import com.jayesh.voltdex.ui.components.SyncStatusPill
 import com.jayesh.voltdex.ui.components.VoltDexBrandMark
 import com.jayesh.voltdex.ui.components.categoryDisplayLabel
 import com.jayesh.voltdex.ui.components.categoryIconFor
@@ -69,7 +70,8 @@ fun HomeScreen(
     onViewAllBrandsClick: () -> Unit,
     onCategoryClick: (CategorySummary) -> Unit,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRetrySync: () -> Unit = {}
 ) {
     var showHistorySheet by rememberSaveable { mutableStateOf(false) }
 
@@ -113,9 +115,26 @@ fun HomeScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             HomeSearchBar(onClick = onSearchBarClick)
                             Spacer(modifier = Modifier.height(10.dp))
-                            DemoDataBadge(
-                                text = "Demo Data • Synthetic prices for preview"
-                            )
+                            if (!uiState.isRealCatalogue) {
+                                DemoDataBadge(
+                                    text = "Demo Data • Synthetic prices for preview"
+                                )
+                            } else if (uiState.hasDemoPrices) {
+                                DemoDataBadge(
+                                    text = "Demo Catalogue • Backend preview prices"
+                                )
+                            }
+                            val showSyncPill = uiState.syncState.isSyncing ||
+                                uiState.syncState.phase is com.jayesh.voltdex.data.sync.SyncPhase.Offline ||
+                                uiState.syncState.phase is com.jayesh.voltdex.data.sync.SyncPhase.Failed ||
+                                (uiState.isRealCatalogue && uiState.syncState.catalogueVersion != null)
+                            if (showSyncPill) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                SyncStatusPill(
+                                    syncState = uiState.syncState,
+                                    onRetry = onRetrySync
+                                )
+                            }
                         }
                     }
 

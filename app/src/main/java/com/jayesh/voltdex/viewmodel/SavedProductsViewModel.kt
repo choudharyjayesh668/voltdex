@@ -19,6 +19,7 @@ data class SavedProductsUiState(
     val query: String = "",
     val products: List<Product> = emptyList(),
     val totalSavedCount: Int = 0,
+    val unavailableCount: Int = 0,
     val isLoading: Boolean = true,
     val errorMessage: String? = null
 )
@@ -42,15 +43,19 @@ class SavedProductsViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             combine(
                 userPreferencesRepository.favouriteProductIds,
-                queryFlow.debounce(120L)
-            ) { ids, query -> ids to query }
-                .collectLatest { (ids, query) ->
-                    _uiState.update { it.copy(totalSavedCount = ids.size, errorMessage = null) }
-                    if (ids.isEmpty()) {
+                userPreferencesRepository.favouriteProductUuids,
+                queryFlow.debounce(120L),
+                productRepository.catalogueRevision
+            ) { ids, uuids, query, _ -> Triple(ids, uuids, query) }
+                .collectLatest { (ids, uuids, query) ->
+                    val distinctTotal = maxOf(ids.size, uuids.size)
+                    _uiState.update { it.copy(totalSavedCount = distinctTotal, errorMessage = null) }
+                    if (ids.isEmpty() && uuids.isEmpty()) {
                         _uiState.update {
                             it.copy(
                                 products = emptyList(),
                                 totalSavedCount = 0,
+                                unavailableCount = 0,
                                 isLoading = false
                             )
                         }
@@ -58,11 +63,21 @@ class SavedProductsViewModel(application: Application) : AndroidViewModel(applic
                     }
                     try {
                         productRepository.ensureSeeded()
-                        val items = productRepository.getSavedProducts(ids, query)
+                        val items = productRepository.getSavedProducts(
+                            savedIds = ids,
+                            rawQuery = query,
+                            savedRemoteUuids = uuids
+                        )
+                        val unavailable = if (query.isBlank()) {
+                            (distinctTotal - items.count { it.isAvailable }).coerceAtLeast(0)
+                        } else {
+                            0
+                        }
                         _uiState.update {
                             it.copy(
                                 products = items,
-                                totalSavedCount = ids.size,
+                                totalSavedCount = if (query.isBlank()) maxOf(items.size, distinctTotal) else distinctTotal,
+                                unavailableCount = unavailable,
                                 isLoading = false,
                                 errorMessage = null
                             )
@@ -85,8 +100,9 @@ class SavedProductsViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun removeFavourite(productId: Long) {
+        val remoteUuid = _uiState.value.products.firstOrNull { it.id == productId }?.remoteId
         viewModelScope.launch {
-            userPreferencesRepository.removeFavourite(productId)
+            userPreferencesRepository.removeFavourite(productId, remoteUuid)
         }
     }
 }

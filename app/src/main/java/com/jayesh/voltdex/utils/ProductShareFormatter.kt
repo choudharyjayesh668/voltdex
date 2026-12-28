@@ -5,6 +5,7 @@ import com.jayesh.voltdex.domain.model.ProductDetail
 object ProductShareFormatter {
 
     fun format(detail: ProductDetail): String {
+        require(detail.isAvailable) { "Cannot share an unavailable product" }
         val product = detail.product
         return buildString {
             appendLine("VoltDex")

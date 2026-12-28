@@ -2,6 +2,7 @@ package com.jayesh.voltdex.data.repository
 
 import android.util.Log
 import androidx.room.withTransaction
+import com.jayesh.voltdex.BuildConfig
 import com.jayesh.voltdex.data.dao.ProductDetailRow
 import com.jayesh.voltdex.data.dao.ProductSearchRow
 import com.jayesh.voltdex.data.local.DemoDataGenerator
@@ -17,6 +18,9 @@ import com.jayesh.voltdex.domain.model.SearchFilter
 import com.jayesh.voltdex.domain.model.SearchResult
 import com.jayesh.voltdex.utils.SearchQueryBuilder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlin.system.measureTimeMillis
 
@@ -25,24 +29,39 @@ class ProductRepository(
 ) {
     private val companyDao = database.companyDao()
     private val productDao = database.productDao()
+    private val syncDao = database.syncDao()
+
+    private val _catalogueRevision = MutableStateFlow(0L)
+    val catalogueRevision: StateFlow<Long> = _catalogueRevision.asStateFlow()
+
+    fun notifyCatalogueChanged() {
+        _catalogueRevision.value = _catalogueRevision.value + 1L
+    }
 
     /**
-     * Seeds the database once inside a single transaction using batched inserts.
-     * Safe to call on every app launch; does nothing if already populated.
+     * Seeds synthetic offline demo data once when no real backend catalogue has ever
+     * been activated. Once a real catalogue activates, demo data is NEVER reseeded.
      */
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
-        if (productDao.count() > 0 && companyDao.count() > 0) {
+        if (syncDao.getMetadata()?.realCatalogueActivated == true) {
+            return@withContext
+        }
+        if (productDao.totalCount() > 0 && companyDao.totalCount() > 0) {
             return@withContext
         }
 
-        val companies = DemoDataGenerator.generateCompanies()
-        val (products, ftsEntries) = DemoDataGenerator.generateProductsAndFts()
+        val companies = DemoDataGenerator.generateCompanies().map { it.copy(isDemo = true, active = true) }
+        val (rawProducts, ftsEntries) = DemoDataGenerator.generateProductsAndFts()
+        val products = rawProducts.map { it.copy(isDemo = true, active = true) }
 
         database.withTransaction {
-            if (companyDao.count() == 0) {
+            if (syncDao.getMetadata()?.realCatalogueActivated == true) {
+                return@withTransaction
+            }
+            if (companyDao.totalCount() == 0) {
                 companyDao.insertAll(companies)
             }
-            if (productDao.count() == 0) {
+            if (productDao.totalCount() == 0) {
                 products.chunked(BATCH_SIZE).forEach { batch ->
                     productDao.insertProducts(batch)
                 }
@@ -63,7 +82,10 @@ class ProductRepository(
                 id = entity.id,
                 name = entity.name,
                 priceListEffectiveDate = entity.priceListEffectiveDate,
-                lastUpdatedTimestamp = entity.lastUpdatedTimestamp
+                lastUpdatedTimestamp = entity.lastUpdatedTimestamp,
+                remoteId = entity.remoteId,
+                isActive = entity.active,
+                isDemo = entity.isDemo
             )
         }
     }
@@ -82,11 +104,17 @@ class ProductRepository(
         val totalProducts = productDao.count()
         val totalCompanies = companyDao.count()
         val effectiveDates = companyDao.getDistinctEffectiveDates()
+        val meta = syncDao.getMetadata()
+        val isReal = meta?.realCatalogueActivated == true
         CatalogueInfo(
             totalProducts = totalProducts,
             totalCompanies = totalCompanies,
-            datasetType = "Synthetic Demo Dataset",
-            effectiveDates = effectiveDates
+            datasetType = if (isReal) "Synced Catalogue" else "Synthetic Demo Dataset",
+            effectiveDates = effectiveDates,
+            catalogueVersion = meta?.catalogueVersion?.takeIf { it >= 0L },
+            lastSyncTimestampMs = meta?.lastSyncTimestampMs,
+            lastPublishedAt = meta?.lastPublishedAt,
+            isRealCatalogue = isReal
         )
     }
 
@@ -96,24 +124,34 @@ class ProductRepository(
 
     suspend fun getSavedProducts(
         savedIds: Collection<Long>,
-        rawQuery: String = ""
+        rawQuery: String = "",
+        savedRemoteUuids: Collection<String> = emptyList()
     ): List<Product> = withContext(Dispatchers.IO) {
-        if (savedIds.isEmpty()) return@withContext emptyList()
+        if (savedIds.isEmpty() && savedRemoteUuids.isEmpty()) return@withContext emptyList()
         val orderedIds = savedIds.toList()
+        val orderedUuids = savedRemoteUuids.map { it.lowercase() }.distinct()
 
         val rows: List<ProductSearchRow> = if (rawQuery.isBlank()) {
-            orderedIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
+            val byIdRows = orderedIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
                 productDao.getProductsByIds(chunk)
             }
+            val byUuidRows = orderedUuids.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
+                productDao.getProductsByRemoteIds(chunk)
+            }
+            (byUuidRows + byIdRows).distinctBy { it.id }
         } else {
             val ftsQuery = SearchQueryBuilder.buildFtsQuery(rawQuery)
             if (ftsQuery.isEmpty()) {
                 emptyList()
             } else {
                 try {
-                    orderedIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
+                    val byIdRows = orderedIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
                         productDao.searchProductsByIds(ftsQuery, chunk)
                     }
+                    val byUuidRows = orderedUuids.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
+                        productDao.searchProductsByRemoteIds(ftsQuery, chunk)
+                    }
+                    (byUuidRows + byIdRows).distinctBy { it.id }
                 } catch (_: Exception) {
                     emptyList()
                 }
@@ -121,7 +159,20 @@ class ProductRepository(
         }
 
         val byId = rows.associateBy { it.id }
-        orderedIds.mapNotNull { id -> byId[id]?.toDomain() }
+        val byUuid = rows.filter { it.remoteId != null }.associateBy { it.remoteId!!.lowercase() }
+        val seenIds = HashSet<Long>()
+        buildList {
+            orderedUuids.forEach { uuid ->
+                byUuid[uuid]?.let { row ->
+                    if (seenIds.add(row.id)) add(row.toDomain())
+                }
+            }
+            orderedIds.forEach { id ->
+                byId[id]?.let { row ->
+                    if (seenIds.add(row.id)) add(row.toDomain())
+                }
+            }
+        }
     }
 
     suspend fun search(rawQuery: String, limit: Int = DEFAULT_LIMIT): SearchResult =
@@ -143,7 +194,7 @@ class ProductRepository(
                     }
                 }
             }
-            logSearchTiming(rawQuery, rows.size, rows.size, elapsedMs)
+            logSearchTiming(rows.size, rows.size, elapsedMs)
             SearchResult(
                 query = rawQuery,
                 products = rows.map { it.toDomain() },
@@ -152,7 +203,7 @@ class ProductRepository(
         }
 
     /**
-     * Executes filtered, sorted, and paginated search against the complete dataset.
+     * Executes filtered, sorted, and paginated search against the complete active dataset.
      * Existing FTS4 tokenization and default ranking are preserved untouched.
      */
     suspend fun searchPaged(
@@ -188,13 +239,13 @@ class ProductRepository(
                     rows = productDao.searchFilteredProducts(pageQuery)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Search query failed safely", e)
+                logSearchFailure(e)
                 rows = emptyList()
                 totalCount = 0
             }
         }
 
-        logSearchTiming(rawQuery, rows.size, totalCount, elapsedMs)
+        logSearchTiming(rows.size, totalCount, elapsedMs)
         PagedSearchResult(
             query = rawQuery,
             products = rows.map { it.toDomain() },
@@ -204,9 +255,19 @@ class ProductRepository(
         )
     }
 
-    private fun logSearchTiming(query: String, returned: Int, total: Int, elapsedMs: Long) {
+    private fun logSearchTiming(returned: Int, total: Int, elapsedMs: Long) {
+        if (!BuildConfig.DEBUG) return
         try {
-            Log.d(TAG, "Search query='$query' returned=$returned total=$total latency=${elapsedMs}ms")
+            Log.d(TAG, "Search completed returned=$returned total=$total latency=${elapsedMs}ms")
+        } catch (_: RuntimeException) {
+            // Safe when invoked in pure JVM unit tests where android.util.Log is stubbed.
+        }
+    }
+
+    private fun logSearchFailure(error: Exception) {
+        if (!BuildConfig.DEBUG) return
+        try {
+            Log.w(TAG, "Search query failed safely (${error.javaClass.simpleName})")
         } catch (_: RuntimeException) {
             // Safe when invoked in pure JVM unit tests where android.util.Log is stubbed.
         }
@@ -232,7 +293,12 @@ class ProductRepository(
         lastUpdatedTimestamp = lastUpdatedTimestamp,
         thumbnailUrl = thumbnailUrl,
         imageUrl = imageUrl,
-        imageVersion = imageVersion
+        imageVersion = imageVersion,
+        remoteId = remoteId,
+        isActive = active,
+        isDemo = isDemo,
+        isCompanyActive = companyActive,
+        catalogueVersion = catalogueVersion
     )
 
     private fun ProductDetailRow.toDetail(): ProductDetail = ProductDetail(
@@ -256,7 +322,12 @@ class ProductRepository(
             lastUpdatedTimestamp = lastUpdatedTimestamp,
             thumbnailUrl = thumbnailUrl,
             imageUrl = imageUrl,
-            imageVersion = imageVersion
+            imageVersion = imageVersion,
+            remoteId = remoteId,
+            isActive = active,
+            isDemo = isDemo,
+            isCompanyActive = companyActive,
+            catalogueVersion = catalogueVersion
         ),
         priceListEffectiveDate = priceListEffectiveDate
     )

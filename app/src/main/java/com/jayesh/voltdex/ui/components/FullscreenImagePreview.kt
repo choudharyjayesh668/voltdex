@@ -195,7 +195,7 @@ fun FullscreenImagePreviewDialog(
                         color = Color.White,
                         maxLines = 1
                     )
-                    if (product.isDemoData) {
+                    if (product.isDemo) {
                         Text(
                             text = "Demo illustration • Not an exact SKU photo",
                             style = MaterialTheme.typography.labelSmall,

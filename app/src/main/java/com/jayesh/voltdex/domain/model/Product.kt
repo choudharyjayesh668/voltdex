@@ -20,8 +20,16 @@ data class Product(
     val lastUpdatedTimestamp: Long,
     val thumbnailUrl: String? = null,
     val imageUrl: String? = null,
-    val imageVersion: Int = 1
+    val imageVersion: Int = 1,
+    val remoteId: String? = null,
+    val isActive: Boolean = true,
+    val isDemo: Boolean = false,
+    val isCompanyActive: Boolean = true,
+    val catalogueVersion: Long = 0L
 ) {
     val isDemoData: Boolean
-        get() = priceType.contains("DEMO", ignoreCase = true)
+        get() = isDemo || priceType.contains("DEMO", ignoreCase = true)
+
+    val isAvailable: Boolean
+        get() = isActive && isCompanyActive
 }

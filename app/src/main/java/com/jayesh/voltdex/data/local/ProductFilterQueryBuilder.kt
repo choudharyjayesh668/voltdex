@@ -7,6 +7,7 @@ import com.jayesh.voltdex.domain.model.SortOption
 /**
  * Builds parameterized SQLite queries for filtered, sorted, and paginated product search.
  * Preserves existing FTS4 MATCH behavior and default ordering across the complete dataset.
+ * Excludes retired products and products of deactivated companies.
  */
 object ProductFilterQueryBuilder {
 
@@ -32,6 +33,7 @@ object ProductFilterQueryBuilder {
                 SELECT p.id,
                        p.company_id,
                        c.name AS company_name,
+                       c.active AS company_active,
                        p.product_name,
                        p.product_code,
                        p.category,
@@ -48,7 +50,11 @@ object ProductFilterQueryBuilder {
                        p.last_updated_timestamp,
                        p.thumbnail_url,
                        p.image_url,
-                       p.image_version
+                       p.image_version,
+                       p.remote_id,
+                       p.active,
+                       p.is_demo,
+                       p.catalogue_version
                 """.trimIndent()
             )
             append(' ')
@@ -71,10 +77,11 @@ object ProductFilterQueryBuilder {
         val conditions = ArrayList<String>()
 
         if (ftsQuery.isNotEmpty()) {
+            // CROSS JOIN pins SQLite's join order to evaluate FTS4 MATCH before products/companies filters.
             builder.append(
                 "FROM products_fts fts " +
-                    "INNER JOIN products p ON p.id = fts.rowid " +
-                    "INNER JOIN companies c ON c.id = p.company_id"
+                    "CROSS JOIN products p ON p.id = fts.rowid " +
+                    "CROSS JOIN companies c ON c.id = p.company_id"
             )
             conditions.add("products_fts MATCH ?")
             args.add(ftsQuery)
@@ -84,6 +91,9 @@ object ProductFilterQueryBuilder {
                     "INNER JOIN companies c ON c.id = p.company_id"
             )
         }
+
+        conditions.add("p.active = 1")
+        conditions.add("c.active = 1")
 
         filter.companyId?.let {
             conditions.add("p.company_id = ?")
@@ -106,10 +116,8 @@ object ProductFilterQueryBuilder {
             args.add(it)
         }
 
-        if (conditions.isNotEmpty()) {
-            builder.append(" WHERE ")
-            builder.append(conditions.joinToString(" AND "))
-        }
+        builder.append(" WHERE ")
+        builder.append(conditions.joinToString(" AND "))
     }
 
     private fun orderByClause(sortOption: SortOption): String = when (sortOption) {

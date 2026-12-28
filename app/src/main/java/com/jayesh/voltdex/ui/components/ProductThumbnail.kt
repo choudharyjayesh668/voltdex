@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
+import com.jayesh.voltdex.BuildConfig
 import com.jayesh.voltdex.data.local.DemoImageCatalog
 import com.jayesh.voltdex.data.local.VoltDexImageLoader
 import com.jayesh.voltdex.domain.model.Product
@@ -73,11 +74,15 @@ fun ProductThumbnail(
         if (preferFullImage) {
             ProductImageResolver.resolveFullImage(
                 product = product,
+                backendBaseUrl = BuildConfig.BACKEND_BASE_URL,
+                allowLocalHttp = BuildConfig.ALLOW_LOCAL_HTTP,
                 demoKeyProvider = DemoImageCatalog::fallbackKeyForDemoProduct
             )
         } else {
             ProductImageResolver.resolveThumbnail(
                 product = product,
+                backendBaseUrl = BuildConfig.BACKEND_BASE_URL,
+                allowLocalHttp = BuildConfig.ALLOW_LOCAL_HTTP,
                 demoKeyProvider = DemoImageCatalog::fallbackKeyForDemoProduct
             )
         }

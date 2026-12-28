@@ -73,4 +73,32 @@ class ProductShareFormatterTest {
         assertFalse(formatted.contains("Colour:"))
         assertFalse(formatted.contains("Synthetic demo price"))
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun refusesToFormatRetiredOrInactiveCompanyProduct() {
+        val retiredDetail = ProductDetail(
+            product = Product(
+                id = 3L,
+                companyId = 2L,
+                companyName = "Havells",
+                productName = "16A SP MCB",
+                productCode = "HAV-MCB-2001",
+                category = "MCBs",
+                series = "Oro",
+                description = "Circuit breaker",
+                colour = "White",
+                currentRating = "16A",
+                voltage = "240V",
+                moduleCount = 1,
+                pricePaise = 24_000L,
+                priceType = "MRP",
+                packingQuantity = 6,
+                unit = "Pcs",
+                lastUpdatedTimestamp = 0L,
+                isActive = false
+            ),
+            priceListEffectiveDate = ""
+        )
+        ProductShareFormatter.format(retiredDetail)
+    }
 }

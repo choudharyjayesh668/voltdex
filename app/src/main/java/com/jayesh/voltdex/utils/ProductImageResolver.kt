@@ -1,11 +1,14 @@
 package com.jayesh.voltdex.utils
 
+import com.jayesh.voltdex.data.remote.BackendUrlConfig
 import com.jayesh.voltdex.domain.model.Product
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Collections
 
 /**
  * Resolved image source following VoltDex's strict fallback priority:
- * 1. Product-specific remote URL (`http://` or `https://`)
+ * 1. Product-specific remote URL matching the configured backend origin
  * 2. Local demonstration asset (`demo://<key>`)
  * 3. Category-specific vector fallback icon
  * 4. Generic electrical product fallback icon
@@ -78,6 +81,8 @@ object ProductImageResolver {
      */
     fun resolveThumbnail(
         product: Product,
+        backendBaseUrl: String? = null,
+        allowLocalHttp: Boolean = false,
         demoKeyProvider: (Product) -> String? = { null },
         failedChecker: (String) -> Boolean = FailedImageTracker::hasFailed
     ): ResolvedImageSource = resolve(
@@ -85,6 +90,8 @@ object ProductImageResolver {
         secondaryRef = product.imageUrl,
         imageVersion = product.imageVersion,
         product = product,
+        backendBaseUrl = backendBaseUrl,
+        allowLocalHttp = allowLocalHttp,
         demoKeyProvider = demoKeyProvider,
         failedChecker = failedChecker
     )
@@ -94,6 +101,8 @@ object ProductImageResolver {
      */
     fun resolveFullImage(
         product: Product,
+        backendBaseUrl: String? = null,
+        allowLocalHttp: Boolean = false,
         demoKeyProvider: (Product) -> String? = { null },
         failedChecker: (String) -> Boolean = FailedImageTracker::hasFailed
     ): ResolvedImageSource = resolve(
@@ -101,13 +110,16 @@ object ProductImageResolver {
         secondaryRef = product.thumbnailUrl,
         imageVersion = product.imageVersion,
         product = product,
+        backendBaseUrl = backendBaseUrl,
+        allowLocalHttp = allowLocalHttp,
         demoKeyProvider = demoKeyProvider,
         failedChecker = failedChecker
     )
 
     /**
      * Builds a deterministic versioned cache key so replacing a remote image on the backend
-     * invalidates stale cached copies once `imageVersion` is incremented.
+     * invalidates stale cached copies once `imageVersion` is incremented, while shared assets
+     * with identical resolved URLs reuse a single cache entry.
      */
     fun buildVersionedCacheKey(url: String, imageVersion: Int): String {
         val safeVersion = if (imageVersion > 0) imageVersion else 1
@@ -116,7 +128,7 @@ object ProductImageResolver {
 
     /**
      * Appends `v=<imageVersion>` query parameter to remote HTTP(S) URLs if not already present,
-     * ensuring CDN and disk caches serve updated assets cleanly.
+     * ensuring CDN and disk caches serve immutable updated assets cleanly.
      */
     fun appendVersionQueryIfNeeded(url: String, imageVersion: Int): String {
         val safeVersion = if (imageVersion > 0) imageVersion else 1
@@ -125,22 +137,73 @@ object ProductImageResolver {
         return "$url${separator}v=$safeVersion"
     }
 
+    /**
+     * Resolves a relative backend path (e.g. `/api/v1/images/<uuid>/thumb?v=2`) or absolute URL
+     * against [backendBaseUrl], rejecting unsafe schemes, protocol-relative URLs, cleartext HTTP
+     * when disallowed, and unexpected origins.
+     */
+    fun resolveSafeRemoteUrl(
+        rawRef: String,
+        backendBaseUrl: String?,
+        allowLocalHttp: Boolean
+    ): String? {
+        val candidate = rawRef.trim()
+        if (candidate.isEmpty() || candidate.contains(' ') || candidate.startsWith("//")) return null
+        if (candidate.startsWith(DEMO_SCHEME, ignoreCase = true)) return null
+
+        val validatedBase = when (val result = BackendUrlConfig.validate(backendBaseUrl, allowLocalHttp)) {
+            is BackendUrlConfig.ValidationResult.Valid -> result.baseUrl
+            else -> return null
+        }
+
+        val resolved: HttpUrl = when {
+            candidate.startsWith("/") -> {
+                val originOnly = validatedBase.newBuilder()
+                    .encodedPath("/")
+                    .query(null)
+                    .fragment(null)
+                    .build()
+                originOnly.resolve(candidate) ?: return null
+            }
+            candidate.startsWith("https://", ignoreCase = true) ||
+                candidate.startsWith("http://", ignoreCase = true) -> {
+                candidate.toHttpUrlOrNull() ?: return null
+            }
+            else -> return null
+        }
+
+        if (resolved.username.isNotEmpty() || resolved.password.isNotEmpty()) return null
+        if (!BackendUrlConfig.isSameOrigin(validatedBase, resolved)) return null
+        if (resolved.scheme.equals("http", ignoreCase = true) && !allowLocalHttp) return null
+
+        return resolved.toString()
+    }
+
     private fun resolve(
         primaryRef: String?,
         secondaryRef: String?,
         imageVersion: Int,
         product: Product,
+        backendBaseUrl: String?,
+        allowLocalHttp: Boolean,
         demoKeyProvider: (Product) -> String?,
         failedChecker: (String) -> Boolean
     ): ResolvedImageSource {
-        // Priority 1: Product-specific remote URL
+        // Priority 1: Product-specific remote URL matching the configured backend origin
         val remoteCandidate = listOfNotNull(primaryRef?.trim(), secondaryRef?.trim())
-            .firstOrNull { isValidRemoteUrl(it) }
+            .firstNotNullOfOrNull { resolveSafeRemoteUrl(it, backendBaseUrl, allowLocalHttp) }
         if (remoteCandidate != null) {
-            val cacheKey = buildVersionedCacheKey(remoteCandidate, imageVersion)
+            val versionedUrl = appendVersionQueryIfNeeded(remoteCandidate, imageVersion)
+            // When backend already embeds ?v=<assetVersion>, key by URL alone so shared assets
+            // assigned to multiple variants at different times reuse one cached copy.
+            val cacheKey = if (remoteCandidate.contains("?v=") || remoteCandidate.contains("&v=")) {
+                remoteCandidate
+            } else {
+                buildVersionedCacheKey(remoteCandidate, imageVersion)
+            }
             if (!failedChecker(cacheKey)) {
                 return ResolvedImageSource.Remote(
-                    url = appendVersionQueryIfNeeded(remoteCandidate, imageVersion),
+                    url = versionedUrl,
                     cacheKey = cacheKey,
                     version = if (imageVersion > 0) imageVersion else 1
                 )
@@ -158,8 +221,7 @@ object ProductImageResolver {
         }
 
         // Priority 2b: Deterministic demo asset fallback for synthetic products upgraded from v1 DB
-        // (Only invoked when both image columns are null AND caller supplies a demoKeyProvider.)
-        if (product.isDemoData && primaryRef.isNullOrBlank() && secondaryRef.isNullOrBlank()) {
+        if (product.isDemo && primaryRef.isNullOrBlank() && secondaryRef.isNullOrBlank()) {
             val fallbackDemoKey = demoKeyProvider(product)
             if (!fallbackDemoKey.isNullOrBlank()) {
                 return ResolvedImageSource.DemoAsset(fallbackDemoKey)
@@ -174,15 +236,5 @@ object ProductImageResolver {
 
         // Priority 4: Generic electrical product icon
         return ResolvedImageSource.GenericFallback
-    }
-
-    internal fun isValidRemoteUrl(raw: String): Boolean {
-        if (raw.isBlank()) return false
-        val lower = raw.lowercase()
-        if (!lower.startsWith("https://") && !lower.startsWith("http://")) return false
-        val afterScheme = raw.substringAfter("://", "")
-        if (afterScheme.isBlank() || afterScheme.contains(' ')) return false
-        val host = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
-        return host.isNotBlank() && host.contains('.')
     }
 }

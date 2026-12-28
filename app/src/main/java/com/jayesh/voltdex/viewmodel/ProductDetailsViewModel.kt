@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -29,14 +31,29 @@ class ProductDetailsViewModel(application: Application) : AndroidViewModel(appli
     val uiState: StateFlow<ProductDetailsUiState> = _uiState.asStateFlow()
 
     private var loadedProductId: Long? = null
+    private var observing = false
 
     fun loadProduct(productId: Long) {
         if (loadedProductId == productId && _uiState.value.detail != null) return
         loadedProductId = productId
 
-        viewModelScope.launch {
-            userPreferencesRepository.favouriteProductIds.collectLatest { ids ->
-                _uiState.update { it.copy(isFavourite = ids.contains(productId)) }
+        if (!observing) {
+            observing = true
+            viewModelScope.launch {
+                combine(
+                    userPreferencesRepository.favouriteProductIds,
+                    userPreferencesRepository.favouriteProductUuids
+                ) { ids, uuids -> ids to uuids }
+                    .collectLatest { (ids, uuids) ->
+                        val remoteUuid = _uiState.value.detail?.product?.remoteId?.lowercase()
+                        val fav = ids.contains(productId) || (remoteUuid != null && uuids.contains(remoteUuid))
+                        _uiState.update { it.copy(isFavourite = fav) }
+                    }
+            }
+            viewModelScope.launch {
+                productRepository.catalogueRevision.drop(1).collectLatest {
+                    loadedProductId?.let { fetchProduct(it) }
+                }
             }
         }
 
@@ -49,7 +66,7 @@ class ProductDetailsViewModel(application: Application) : AndroidViewModel(appli
 
     private fun fetchProduct(productId: Long) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = it.detail == null, errorMessage = null) }
             try {
                 productRepository.ensureSeeded()
                 val detail = productRepository.getProductDetail(productId)
@@ -83,13 +100,15 @@ class ProductDetailsViewModel(application: Application) : AndroidViewModel(appli
 
     fun toggleFavourite() {
         val id = loadedProductId ?: return
+        val remoteUuid = _uiState.value.detail?.product?.remoteId
         viewModelScope.launch {
-            userPreferencesRepository.toggleFavourite(id)
+            userPreferencesRepository.toggleFavourite(id, remoteUuid)
         }
     }
 
     fun buildShareText(): String? {
         val detail = _uiState.value.detail ?: return null
+        if (!detail.isAvailable) return null
         return ProductShareFormatter.format(detail)
     }
 }
