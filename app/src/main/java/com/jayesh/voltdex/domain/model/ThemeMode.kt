@@ -15,5 +15,9 @@ data class CatalogueInfo(
     val totalProducts: Int,
     val totalCompanies: Int,
     val datasetType: String,
-    val effectiveDates: List<String>
+    val effectiveDates: List<String>,
+    val catalogueVersion: Long? = null,
+    val lastSyncTimestampMs: Long? = null,
+    val lastPublishedAt: String? = null,
+    val isRealCatalogue: Boolean = false
 )

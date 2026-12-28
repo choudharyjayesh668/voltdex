@@ -216,7 +216,8 @@ fun VoltDexApp() {
                             VoltDexRoutes.search(category = category.name, autoFocus = false)
                         )
                     },
-                    onRetry = homeViewModel::loadHomeData
+                    onRetry = homeViewModel::loadHomeData,
+                    onRetrySync = homeViewModel::retrySync
                 )
             }
 
@@ -336,7 +337,8 @@ fun VoltDexApp() {
                     uiState = uiState,
                     listState = settingsListState,
                     onSelectTheme = settingsViewModel::setThemeMode,
-                    onClearSearchHistory = settingsViewModel::clearSearchHistory
+                    onClearSearchHistory = settingsViewModel::clearSearchHistory,
+                    onCheckForUpdates = settingsViewModel::checkForUpdates
                 )
             }
         }

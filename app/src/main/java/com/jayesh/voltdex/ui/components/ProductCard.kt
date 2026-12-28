@@ -46,6 +46,9 @@ fun ProductCard(
             append(" • ")
             append(colourText)
         }
+        if (!product.isAvailable) {
+            append(" • Unavailable")
+        }
     }
 
     Surface(
@@ -141,14 +144,26 @@ fun ProductCard(
                     horizontalAlignment = Alignment.End
                 ) {
                     Text(
-                        text = PriceFormatter.formatPaiseToInr(product.pricePaise),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = extendedColors.price,
+                        text = if (product.isAvailable) {
+                            PriceFormatter.formatPaiseToInr(product.pricePaise)
+                        } else {
+                            "Unavailable"
+                        },
+                        style = if (product.isAvailable) {
+                            MaterialTheme.typography.titleLarge
+                        } else {
+                            MaterialTheme.typography.labelLarge
+                        },
+                        color = if (product.isAvailable) {
+                            extendedColors.price
+                        } else {
+                            extendedColors.secondaryText
+                        },
                         textAlign = TextAlign.End,
                         maxLines = 1
                     )
                     Text(
-                        text = product.priceType,
+                        text = if (product.isAvailable) product.priceType else "Discontinued",
                         style = MaterialTheme.typography.labelSmall,
                         color = extendedColors.secondaryText,
                         textAlign = TextAlign.End,

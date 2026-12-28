@@ -44,6 +44,7 @@ All screenshots display synthetic demonstration data and representative unbrande
 - **Language:** Kotlin `2.2.10`
 - **UI:** Jetpack Compose (BOM `2026.02.01`), Material 3, Navigation Compose `2.8.9`
 - **Database & Search:** Room `2.7.2` (with KSP `2.2.10-2.0.2`), SQLite FTS4
+- **Networking & Sync:** Retrofit `2.11.0`, OkHttp `4.12.0`, Gson `2.11.0` (exact `BigDecimal` parsing), WorkManager `2.10.1`, Lifecycle Process `2.9.4`
 - **Preferences:** Jetpack DataStore Preferences `1.1.4`
 - **Concurrency:** Kotlin Coroutines `1.10.2`, StateFlow
 - **Image Loading:** Coil Compose `2.7.0`
@@ -59,7 +60,9 @@ flowchart LR
     UI["Compose Screens (Home, Brands, Search, Details, Saved, Settings)"] --> VM["ViewModels (StateFlow)"]
     VM --> PR["ProductRepository"]
     VM --> UPR["UserPreferencesRepository"]
-    PR --> DB["VoltDexDatabase (Room v2 + FTS4)"]
+    PR --> DB["VoltDexDatabase (Room v3 + FTS4 + Staging)"]
+    SYNC["CatalogueSyncEngine (Retrofit + OkHttp)"] --> DB
+    SCHED["CatalogueSyncScheduler (WorkManager + Lifecycle)"] --> SYNC
     UPR --> DS["DataStore Preferences"]
     UI --> PT["ProductThumbnail (Coil ImageLoader)"]
     PT --> RES["ProductImageResolver (Remote -> Demo WebP -> Category Icon)"]
@@ -134,20 +137,98 @@ Connected Android tests cover Room seeding and idempotency, FTS4 search accuracy
 .\gradlew.bat connectedDebugAndroidTest
 ```
 
+## Offline-First Catalogue Synchronization (Phase 10)
+
+VoltDex synchronizes read-only catalogue updates from the VoltDex Spring Boot backend without requiring APK updates. All search, filtering, and browsing queries execute strictly offline against Room + SQLite FTS4 — typing a search query never triggers a network call.
+
+### Public Read-Only Endpoints
+
+- `GET /api/v1/health`
+- `GET /api/v1/catalogue/version`
+- `GET /api/v1/companies`
+- `GET /api/v1/products?page={p}&size={s}` (max page size `100`)
+- `GET /api/v1/products/{variantId}`
+- `GET /api/v1/products/changes?sinceVersion={v}&page={p}&size={s}`
+
+No authentication headers, owner credentials, or write routes exist in the Android client.
+
+### Backend URL Configuration
+
+- **Debug builds** default to `http://10.0.2.2:8080/` (emulator host loopback). Override via Gradle property `-Pvoltdex.debugBackendUrl=...` or `local.properties` (`voltdex.debugBackendUrl=...`). Cleartext HTTP is permitted only in debug builds and only for `10.0.2.2`, `127.0.0.1`, and `localhost` (`app/src/debug/res/xml/network_security_config.xml`).
+- **Release builds** default to empty (`""` — unconfigured) until a real HTTPS production domain exists. Override via `-Pvoltdex.releaseBackendUrl=https://...` or `local.properties`. Release builds strictly reject cleartext HTTP (`app/src/main/res/xml/network_security_config.xml` and `BackendUrlConfig`).
+- **Android 17 (`targetSdk = 37`) emulator note:** Android 17 treats `10.0.2.2` as a local network address. `app/src/debug/AndroidManifest.xml` declares `android.permission.ACCESS_LOCAL_NETWORK` strictly for debug builds (release builds omit it). When testing locally on API 37, grant it once after install:
+
+```bash
+adb shell pm grant com.jayesh.voltdex android.permission.ACCESS_LOCAL_NETWORK
+```
+
+### Room Schema Migration (`v1 → v2 → v3`)
+
+Explicit non-destructive migrations (`MIGRATION_1_2`, `MIGRATION_2_3`; no `fallbackToDestructiveMigration`):
+
+- `companies`: adds nullable unique `remote_id`, `active`, `is_demo`, and relaxes `UNIQUE(name)` to support company renames and demo-to-real transitions safely.
+- `products`: adds nullable unique `remote_id` (backend UUID), `active`, `is_demo`, `catalogue_version`, and `updated_at_epoch_ms` while preserving existing numeric `id` primary keys and FTS4 `rowid`s. `product_code` remains non-unique so multiple colour variants coexist.
+- `sync_metadata`: tracks `catalogue_version`, `last_sync_timestamp_ms`, `last_published_at`, `real_catalogue_activated`, `synced_backend_url`, and last error/attempt metadata.
+- `staging_companies` & `staging_products`: hold downloaded pages off-heap until verified and atomically committed.
+- **Identity separation:** New real products receive IDs above `100,000` (`companies` above `1,000`) and real favourites are persisted by UUID in DataStore (`favourite_product_uuids`), so legacy demo favourites can never collide with unrelated real products. Once a real catalogue activates, synthetic demo data is never reseeded automatically.
+
+### Sync Behavior, Failure & Recovery
+
+- **Initial / full resync:** Fetches `catalogue/version`, `companies`, and paginated `products` (`size=100`) into staging tables in batches. Verifies `stagedCount == totalElements` and re-checks `catalogue/version` before atomically activating inside a single Room transaction. Uses `@Upsert` instead of `REPLACE` on `companies`/`products` so SQLite never triggers `ON DELETE CASCADE` on child records.
+- **Incremental sync:** Compares local and remote `catalogue_version`. Unchanged versions still refresh `/api/v1/companies` independently (handling zero-product company renames/deactivations). Newer versions stream `/api/v1/products/changes?sinceVersion={v}` into staging, strictly validate pagination metadata (`size`, `totalElements`, `totalPages`, `hasNext`, `sinceVersion`, `currentVersion`), per-entry version ranges (`sinceVersion < change.version <= currentVersion`, `variant.catalogueVersion == change.version`), `UPSERT`/`RETIRED` active-state consistency, active company existence, and duplicate UUID rejection (`IGNORE` insert + unique staged count check). Staging tables are cleared on both activation and failure.
+- **SQLite set-based retirement:** Full snapshot activation retires previously active real products absent from the snapshot using SQLite `NOT EXISTS` subqueries against `staging_products`, avoiding loading all product IDs into JVM memory.
+- **Price-list effective dates:** Catalogue publication timestamps (`publishedAt`) are never reused as manufacturer price-list effective dates. Settings displays `Catalogue published` and `Last synced` separately, and shows `Price list effective dates` only when authoritative data exists.
+- **Unavailable product sharing:** Retired or inactive-company saved products remain visible with an `"Unavailable"` status for bookmark management, while Copy/Share actions and `ProductShareFormatter` refuse to format them as available.
+- **Privacy:** Raw search queries are never logged. Debug-only timing logs record result counts and latency without search terms.
+- **Rollback & DB restore:** Remote versions lower than local (or matching version with a changed `publishedAt` timestamp) trigger a controlled full resync while retaining the existing catalogue until verified.
+- **Concurrency & retries:** `CatalogueSyncEngine` guards runs with a `Mutex` (`tryLock`) and resets loading state on cancellation. WorkManager retries are strictly bounded (`MAX_WORKER_RETRIES = 3`) for offline, snapshot-conflict, and transient failures so future periodic runs remain scheduled cleanly.
+- **Exact INR money conversion:** Gson reads `priceInr` directly into `BigDecimal` via `ExactBigDecimalTypeAdapter` (never through `Double`), and `MoneyConverter.inrToPaise` validates non-negative scale-2 amounts before converting to integer paise.
+
+### Automatic Updates & Future FCM Hook
+
+`CatalogueSyncScheduler` triggers synchronization on:
+- App launch (non-blocking background coroutine)
+- Foreground return (`ProcessLifecycleOwner`, 5-minute throttle)
+- Connectivity recovery after an offline failure (`ConnectivityManager.NetworkCallback`)
+- Unique periodic WorkManager job (`MIN_PERIODIC_INTERVAL_MILLIS` = 15 min, `NetworkType.CONNECTED`, exponential backoff)
+- Manual **Check for updates** button in Settings
+
+> **Important limitation:** Periodic WorkManager execution is best-effort and governed by Android Doze/battery optimization. It cannot guarantee instant delivery. `CatalogueSyncTrigger.onRemoteVersionHint(versionHint)` provides a clean extension point for a future Firebase Cloud Messaging service without adding Firebase dependencies or credentials now.
+
+### Image Caching & Origin Safety
+
+- `ProductImageResolver` resolves relative backend image paths (`/api/v1/images/{assetId}/{kind}?v={v}`) against the configured backend origin and rejects protocol-relative URLs, non-HTTP(S) schemes, cleartext HTTP in release builds, and unexpected origins.
+- Thumbnails load lazily in search/saved lists; full detail images load only on Product Details.
+- Coil caches images in bounded memory (`15%`) and disk (`40 MB`) caches honoring the backend's immutable versioned cache headers (`Cache-Control: public, max-age=31536000, immutable`), so cached images remain available offline and shared assets reuse a single cache entry.
+- Image binaries are never stored in Room and never downloaded during sync.
+
+### Current Backend API Limitations
+
+Both `/api/v1/products` and `/api/v1/products/changes` currently use offset pagination (`page`/`size`) without a snapshot version pin or keyset cursor. Although the Android client mitigates drift by checking `catalogue/version` before and after pagination and verifying `totalElements` / `currentVersion` (discarding and retrying on mismatch), true snapshot isolation during frequent concurrent publishes would require a backend enhancement adding either an immutable `asOfVersion` parameter or keyset cursor pagination (e.g., `(catalogueVersion, id)`).
+
 ## Performance
 
-Observed database query latency measured on the Android emulator (`Medium_Phone_API_37.0`, 10,000 synthetic products, `PAGE_SIZE = 40`) using `Phase3SearchBenchmarkTest`:
+Observed database query latency measured on the Android emulator (`Medium_Phone_API_37.0`, 10,000 synthetic products, `PAGE_SIZE = 40`) using `Phase3SearchBenchmarkTest` (updated with `CROSS JOIN` to pin SQLite FTS4 evaluation before `active` filters):
 
 | Query | Total Matches | Returned | DB Query Latency |
 | --- | --- | --- | --- |
-| `6a switch` | 656 | 40 | 4 ms |
-| `switch 6 amp` | 656 | 40 | 3 ms |
-| `anchor white switch` | 21 | 21 | 3 ms |
-| `16a socket` | 336 | 40 | 3 ms |
-| `2.5 mm wire` | 81 | 40 | 3 ms |
-| `havells mcb` | 110 | 40 | 3 ms |
+| `6a switch` | 656 | 40 | 1 ms |
+| `switch 6 amp` | 656 | 40 | 1 ms |
+| `anchor white switch` | 21 | 21 | 1 ms |
+| `16a socket` | 336 | 40 | 1 ms |
+| `2.5 mm wire` | 81 | 40 | 1 ms |
+| `havells mcb` | 110 | 40 | 1 ms |
 
-These measurements capture **SQLite database query time only** (excluding Compose layout, UI rendering, and image decoding) on a single emulator environment. Actual performance varies by device hardware, storage speed, and dataset size.
+Observed Phase 10.1 synchronization and FTS4 search benchmarks on `Medium_Phone_API_37.0` using `Phase10BenchmarkTest` (after untimed 500-product JIT/SQLite warmup, local `MockWebServer`, `size = 100`, 3 interleaved A/B rounds at 10k products, 60 timed queries per round):
+
+| Dataset | Image Metadata | Initial Sync | Reqs | Incremental Sync (100) | Reqs | Search Post (med / p95) | DB Size | Heap After |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,000 | Yes | 908 ms | 14 | 174 ms | 4 | 1 ms / 2 ms | 1.28 MB | 4 MB |
+| 10,000 (A/B median of 3) | Yes | 2,840 ms | 104 | 177 ms | 4 | 2 ms / 3 ms | 6.93 MB | 4–5 MB |
+| 10,000 (A/B median of 3) | No | 6,809 ms | 104 | 176 ms | 4 | 1 ms / 3 ms | 5.66 MB | 4–5 MB |
+| 50,000 | Yes | 22,764 ms | 504 | 173 ms | 4 | 9 ms / 13 ms | 32.54 MB | 8 MB |
+
+Search latencies are nearly identical with and without image metadata (`med 2 ms / p95 3 ms` vs `med 1 ms / p95 3 ms`; DB size `+1.27 MB` for 10,000 URL pairs). The consistent `~3.97 s` (`~40 ms × 100 pages`) gap in `initialSync` on `withoutImages` across all 3 rounds matches TCP delayed-ACK buffering on `MockWebServer` loopback payloads rather than Room/FTS overhead. Search latencies capture **SQLite database query time only** (excluding Compose layout, UI rendering, and image decoding) on a single emulator environment.
 
 ## Demo Data Disclaimer
 
@@ -157,7 +238,8 @@ The 12 bundled WebP product images in `app/src/main/res/drawable/` are unbranded
 
 ## Roadmap
 
-- Private catalogue import pipeline for owner-managed Excel price lists
-- Backend image storage integration using the existing versioned `thumbnailUrl` / `imageUrl` / `imageVersion` fields
+- Production HTTPS deployment domain configuration (`voltdex.releaseBackendUrl`)
+- Firebase Cloud Messaging silent push trigger wired to `CatalogueSyncTrigger`
+- Keyset cursor / snapshot-pinned pagination in backend APIs
 - Search ranking and relevance tuning against real product catalogues
 - Voice search input

@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jayesh.voltdex.BuildConfig
 import com.jayesh.voltdex.data.local.DemoImageCatalog
 import com.jayesh.voltdex.domain.model.ProductDetail
 import com.jayesh.voltdex.ui.components.DemoDataBadge
@@ -81,8 +82,10 @@ fun ProductDetailsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
+    val canShare = uiState.detail?.isAvailable == true
+
     val copyToClipboard: () -> Unit = {
-        val text = onBuildShareText()
+        val text = if (canShare) onBuildShareText() else null
         if (text != null) {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("VoltDex Product", text))
@@ -93,7 +96,7 @@ fun ProductDetailsScreen(
     }
 
     val shareDetails: () -> Unit = {
-        val text = onBuildShareText()
+        val text = if (canShare) onBuildShareText() else null
         if (text != null) {
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -156,13 +159,17 @@ fun ProductDetailsScreen(
 
                     IconButton(
                         onClick = shareDetails,
-                        enabled = uiState.detail != null,
+                        enabled = canShare,
                         modifier = Modifier.size(VoltDexDimens.MinTouchTarget)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Share,
                             contentDescription = "Share product details",
-                            tint = MaterialTheme.colorScheme.onBackground
+                            tint = if (canShare) {
+                                MaterialTheme.colorScheme.onBackground
+                            } else {
+                                VoltDexThemeTokens.colors.secondaryText.copy(alpha = 0.4f)
+                            }
                         )
                     }
                 }
@@ -188,6 +195,7 @@ fun ProductDetailsScreen(
                     ) {
                         OutlinedButton(
                             onClick = copyToClipboard,
+                            enabled = canShare,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp),
@@ -204,6 +212,7 @@ fun ProductDetailsScreen(
 
                         Button(
                             onClick = shareDetails,
+                            enabled = canShare,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp),
@@ -273,6 +282,8 @@ private fun ProductDetailBody(
     ) {
         ProductImageResolver.resolveFullImage(
             product = product,
+            backendBaseUrl = BuildConfig.BACKEND_BASE_URL,
+            allowLocalHttp = BuildConfig.ALLOW_LOCAL_HTTP,
             demoKeyProvider = DemoImageCatalog::fallbackKeyForDemoProduct
         )
     }
@@ -308,9 +319,17 @@ private fun ProductDetailBody(
             ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        if (detail.isDemoData) {
+        if (!detail.isAvailable) {
             DemoDataBadge(
-                text = "Demo Data • Synthetic price & illustration for reference"
+                text = "Unavailable • This product is no longer active in the catalogue"
+            )
+        } else if (detail.isDemoData) {
+            DemoDataBadge(
+                text = if (product.isDemo) {
+                    "Demo Data • Synthetic price & illustration for reference"
+                } else {
+                    "Demo Price • Backend preview catalogue"
+                }
             )
         }
 
@@ -359,7 +378,7 @@ private fun ProductDetailBody(
                         }
                     }
                 }
-                if (detail.isDemoData) {
+                if (product.isDemo) {
                     Text(
                         text = "Representative demo illustration • Not an exact SKU photo",
                         style = MaterialTheme.typography.labelSmall,

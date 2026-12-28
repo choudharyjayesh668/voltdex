@@ -11,6 +11,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.jayesh.voltdex.data.local.VoltDexAppContainer
 import com.jayesh.voltdex.domain.model.ThemeMode
 import com.jayesh.voltdex.ui.navigation.VoltDexApp
 import com.jayesh.voltdex.ui.theme.VoltDexTheme
@@ -19,6 +20,9 @@ import com.jayesh.voltdex.viewmodel.AppThemeViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        VoltDexAppContainer.getInstance(applicationContext)
+            .catalogueSyncScheduler
+            .registerAndStart()
         enableEdgeToEdge()
         setContent {
             val themeViewModel: AppThemeViewModel = viewModel()

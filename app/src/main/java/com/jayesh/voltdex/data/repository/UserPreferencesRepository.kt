@@ -14,6 +14,10 @@ import java.io.IOException
 /**
  * Stores user-only preferences (theme, recent searches, personal favourites)
  * separately from the read-only catalogue Room database.
+ *
+ * Real synced products are tracked by stable backend UUIDs in `favourite_product_uuids`
+ * while legacy synthetic demo favourites remain in `favourite_product_ids` so a demo ID
+ * can never accidentally map to an unrelated real product.
  */
 class UserPreferencesRepository(
     private val dataStore: DataStore<Preferences>
@@ -37,6 +41,10 @@ class UserPreferencesRepository(
 
     val favouriteProductIds: Flow<Set<Long>> = safeData.map { prefs ->
         decodeFavouriteIds(prefs[KEY_FAVOURITE_IDS])
+    }
+
+    val favouriteProductUuids: Flow<Set<String>> = safeData.map { prefs ->
+        decodeFavouriteUuids(prefs[KEY_FAVOURITE_UUIDS])
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -75,24 +83,46 @@ class UserPreferencesRepository(
         }
     }
 
-    suspend fun toggleFavourite(productId: Long) {
+    suspend fun toggleFavourite(productId: Long, remoteUuid: String? = null) {
+        val normalizedUuid = remoteUuid?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         dataStore.edit { prefs ->
-            val current = decodeFavouriteIds(prefs[KEY_FAVOURITE_IDS]).toMutableList()
-            if (current.contains(productId)) {
-                current.remove(productId)
+            if (normalizedUuid != null) {
+                val currentUuids = decodeFavouriteUuids(prefs[KEY_FAVOURITE_UUIDS]).toMutableList()
+                val currentIds = decodeFavouriteIds(prefs[KEY_FAVOURITE_IDS]).toMutableList()
+                if (currentUuids.contains(normalizedUuid)) {
+                    currentUuids.remove(normalizedUuid)
+                    currentIds.remove(productId)
+                } else {
+                    currentUuids.add(0, normalizedUuid)
+                    currentIds.remove(productId)
+                    currentIds.add(0, productId)
+                }
+                prefs[KEY_FAVOURITE_UUIDS] = currentUuids.joinToString(",")
+                prefs[KEY_FAVOURITE_IDS] = encodeFavouriteIds(currentIds)
             } else {
-                // Keep newly saved items first
-                current.add(0, productId)
+                val current = decodeFavouriteIds(prefs[KEY_FAVOURITE_IDS]).toMutableList()
+                if (current.contains(productId)) {
+                    current.remove(productId)
+                } else {
+                    current.add(0, productId)
+                }
+                prefs[KEY_FAVOURITE_IDS] = encodeFavouriteIds(current)
             }
-            prefs[KEY_FAVOURITE_IDS] = encodeFavouriteIds(current)
         }
     }
 
-    suspend fun removeFavourite(productId: Long) {
+    suspend fun removeFavourite(productId: Long, remoteUuid: String? = null) {
+        val normalizedUuid = remoteUuid?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         dataStore.edit { prefs ->
-            val current = decodeFavouriteIds(prefs[KEY_FAVOURITE_IDS]).toMutableList()
-            if (current.remove(productId)) {
-                prefs[KEY_FAVOURITE_IDS] = encodeFavouriteIds(current)
+            val currentIds = decodeFavouriteIds(prefs[KEY_FAVOURITE_IDS]).toMutableList()
+            if (currentIds.remove(productId)) {
+                prefs[KEY_FAVOURITE_IDS] = encodeFavouriteIds(currentIds)
+            }
+            if (normalizedUuid != null) {
+                val currentUuids = decodeFavouriteUuids(prefs[KEY_FAVOURITE_UUIDS]).toMutableList()
+                if (currentUuids.remove(normalizedUuid)) {
+                    prefs[KEY_FAVOURITE_UUIDS] = currentUuids.joinToString(",")
+                }
             }
         }
     }
@@ -117,6 +147,16 @@ class UserPreferencesRepository(
         return result
     }
 
+    private fun decodeFavouriteUuids(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        val result = LinkedHashSet<String>()
+        raw.split(",").forEach { token ->
+            val cleaned = token.trim().lowercase()
+            if (cleaned.isNotEmpty()) result.add(cleaned)
+        }
+        return result
+    }
+
     private fun encodeFavouriteIds(ids: List<Long>): String =
         ids.joinToString(",")
 
@@ -127,5 +167,6 @@ class UserPreferencesRepository(
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_FAVOURITE_IDS = stringPreferencesKey("favourite_product_ids")
+        private val KEY_FAVOURITE_UUIDS = stringPreferencesKey("favourite_product_uuids")
     }
 }

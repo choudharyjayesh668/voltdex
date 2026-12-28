@@ -4,12 +4,14 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jayesh.voltdex.data.local.VoltDexAppContainer
+import com.jayesh.voltdex.data.sync.SyncUiState
 import com.jayesh.voltdex.domain.model.CategorySummary
 import com.jayesh.voltdex.domain.model.Company
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -18,6 +20,9 @@ data class HomeUiState(
     val companies: List<Company> = emptyList(),
     val categories: List<CategorySummary> = emptyList(),
     val recentSearches: List<String> = emptyList(),
+    val syncState: SyncUiState = SyncUiState(),
+    val isRealCatalogue: Boolean = false,
+    val hasDemoPrices: Boolean = true,
     val errorMessage: String? = null
 )
 
@@ -25,12 +30,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val container = VoltDexAppContainer.getInstance(application)
     private val productRepository = container.productRepository
     private val userPreferencesRepository = container.userPreferencesRepository
+    private val syncEngine = container.catalogueSyncEngine
+    private val syncScheduler = container.catalogueSyncScheduler
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     init {
         observeRecentSearches()
+        observeSyncState()
+        observeCatalogueChanges()
         loadHomeData()
     }
 
@@ -42,21 +51,28 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun observeSyncState() {
+        viewModelScope.launch {
+            syncEngine.syncState.collectLatest { sync ->
+                _uiState.update { it.copy(syncState = sync, isRealCatalogue = sync.isRealCatalogue) }
+            }
+        }
+    }
+
+    private fun observeCatalogueChanges() {
+        viewModelScope.launch {
+            productRepository.catalogueRevision.drop(1).collectLatest {
+                refreshFromLocalDb()
+            }
+        }
+    }
+
     fun loadHomeData() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 productRepository.ensureSeeded()
-                val companies = productRepository.getCompanies()
-                val categories = productRepository.getCategories()
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        companies = companies,
-                        categories = categories,
-                        errorMessage = null
-                    )
-                }
+                refreshFromLocalDb()
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -66,6 +82,32 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private suspend fun refreshFromLocalDb() {
+        val companies = productRepository.getCompanies()
+        val categories = productRepository.getCategories()
+        val info = productRepository.getCatalogueInfo()
+        val sample = productRepository.search("", limit = 1).products
+        val hasDemoPrices = if (!info.isRealCatalogue) {
+            true
+        } else {
+            sample.any { it.priceType.contains("DEMO", ignoreCase = true) }
+        }
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                companies = companies,
+                categories = categories,
+                isRealCatalogue = info.isRealCatalogue,
+                hasDemoPrices = hasDemoPrices,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun retrySync() {
+        syncScheduler.triggerManualCheck()
     }
 
     fun removeRecentSearch(query: String) {

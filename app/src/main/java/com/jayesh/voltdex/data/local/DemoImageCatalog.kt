@@ -87,11 +87,12 @@ object DemoImageCatalog {
     }
 
     /**
-     * Runtime fallback key provider used for synthetic demo products upgraded from DB v1
-     * where `thumbnail_url` / `image_url` are initially NULL.
+     * Runtime fallback key provider used only for local synthetic demo products
+     * where `thumbnail_url` / `image_url` are initially NULL. Backend-synced products
+     * (`isDemo = false`) never fall back to synthetic local illustrations.
      */
     fun fallbackKeyForDemoProduct(product: Product): String? {
-        if (!product.isDemoData) return null
+        if (!product.isDemo) return null
         if (product.id % 5L == 0L) return null
         return keyForCategory(product.category)
     }

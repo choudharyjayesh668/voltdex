@@ -20,7 +20,10 @@ import androidx.room.PrimaryKey
         Index(value = ["company_id"]),
         Index(value = ["product_code"]),
         Index(value = ["category"]),
-        Index(value = ["company_id", "product_code", "colour"])
+        Index(value = ["company_id", "product_code", "colour"]),
+        Index(value = ["remote_id"], unique = true),
+        Index(value = ["active"]),
+        Index(value = ["is_demo"])
     ]
 )
 data class ProductEntity(
@@ -55,5 +58,15 @@ data class ProductEntity(
     @ColumnInfo(name = "image_url")
     val imageUrl: String? = null,
     @ColumnInfo(name = "image_version", defaultValue = "1")
-    val imageVersion: Int = 1
+    val imageVersion: Int = 1,
+    @ColumnInfo(name = "remote_id")
+    val remoteId: String? = null,
+    @ColumnInfo(name = "active", defaultValue = "1")
+    val active: Boolean = true,
+    @ColumnInfo(name = "is_demo", defaultValue = "0")
+    val isDemo: Boolean = false,
+    @ColumnInfo(name = "catalogue_version", defaultValue = "0")
+    val catalogueVersion: Long = 0L,
+    @ColumnInfo(name = "updated_at_epoch_ms", defaultValue = "0")
+    val updatedAtEpochMs: Long = 0L
 )

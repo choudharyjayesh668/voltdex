@@ -78,7 +78,7 @@ fun SavedProductsScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground
             )
-            if (uiState.totalSavedCount > 0) {
+            if (uiState.products.any { it.isDemoData }) {
                 DemoDataBadge(text = "Demo Data")
             }
         }
@@ -92,7 +92,8 @@ fun SavedProductsScreen(
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = if (uiState.query.isBlank()) {
-                    "${uiState.totalSavedCount} saved ${if (uiState.totalSavedCount == 1) "product" else "products"}"
+                    val base = "${uiState.totalSavedCount} saved ${if (uiState.totalSavedCount == 1) "product" else "products"}"
+                    if (uiState.unavailableCount > 0) "$base • ${uiState.unavailableCount} unavailable" else base
                 } else {
                     "${uiState.products.size} of ${uiState.totalSavedCount} saved products"
                 },

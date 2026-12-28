@@ -5,5 +5,8 @@ data class ProductDetail(
     val priceListEffectiveDate: String
 ) {
     val isDemoData: Boolean
-        get() = product.priceType.contains("DEMO", ignoreCase = true)
+        get() = product.isDemoData
+
+    val isAvailable: Boolean
+        get() = product.isAvailable
 }

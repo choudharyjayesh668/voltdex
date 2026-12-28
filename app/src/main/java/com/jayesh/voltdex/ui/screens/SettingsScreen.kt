@@ -19,9 +19,13 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -36,7 +40,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.jayesh.voltdex.data.sync.SyncPhase
 import com.jayesh.voltdex.domain.model.ThemeMode
+import com.jayesh.voltdex.ui.components.SyncStatusText
 import com.jayesh.voltdex.ui.components.VoltDexBrandMark
 import com.jayesh.voltdex.ui.theme.VoltDexDimens
 import com.jayesh.voltdex.ui.theme.VoltDexThemeTokens
@@ -51,7 +57,8 @@ fun SettingsScreen(
     listState: LazyListState,
     onSelectTheme: (ThemeMode) -> Unit,
     onClearSearchHistory: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCheckForUpdates: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val extendedColors = VoltDexThemeTokens.colors
@@ -158,14 +165,100 @@ fun SettingsScreen(
                         label = "Dataset type",
                         value = info?.datasetType ?: "—"
                     )
+                    val effectiveDates = info?.effectiveDates?.takeIf { it.isNotEmpty() }
+                    if (effectiveDates != null) {
+                        HorizontalDivider(
+                            color = extendedColors.border,
+                            modifier = Modifier.padding(horizontal = VoltDexDimens.CardPadding)
+                        )
+                        SettingsInfoRow(
+                            label = "Price list effective dates",
+                            value = effectiveDates.joinToString(", ")
+                        )
+                    }
+                    HorizontalDivider(
+                        color = extendedColors.border,
+                        modifier = Modifier.padding(horizontal = VoltDexDimens.CardPadding)
+                    )
+                    val versionText = (uiState.syncState.catalogueVersion ?: info?.catalogueVersion)
+                        ?.let { "v$it" } ?: "Not synced yet"
+                    SettingsInfoRow(
+                        label = "Catalogue version",
+                        value = versionText
+                    )
+                    val publishedAt = uiState.syncState.lastPublishedAt ?: info?.lastPublishedAt
+                    if (!publishedAt.isNullOrBlank()) {
+                        HorizontalDivider(
+                            color = extendedColors.border,
+                            modifier = Modifier.padding(horizontal = VoltDexDimens.CardPadding)
+                        )
+                        SettingsInfoRow(
+                            label = "Catalogue published",
+                            value = SyncStatusText.formatPublishedAt(publishedAt)
+                        )
+                    }
+                    HorizontalDivider(
+                        color = extendedColors.border,
+                        modifier = Modifier.padding(horizontal = VoltDexDimens.CardPadding)
+                    )
+                    val lastUpdatedMs = uiState.syncState.lastSyncTimestampMs ?: info?.lastSyncTimestampMs
+                    SettingsInfoRow(
+                        label = "Last synced",
+                        value = SyncStatusText.formatLastUpdated(lastUpdatedMs)
+                    )
                     HorizontalDivider(
                         color = extendedColors.border,
                         modifier = Modifier.padding(horizontal = VoltDexDimens.CardPadding)
                     )
                     SettingsInfoRow(
-                        label = "Price list effective dates",
-                        value = info?.effectiveDates?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "—"
+                        label = "Sync status",
+                        value = SyncStatusText.formatPhase(uiState.syncState)
                     )
+                    val downloading = uiState.syncState.phase as? SyncPhase.Downloading
+                    if (downloading != null) {
+                        val total = downloading.totalCount
+                        if (total != null && total > 0) {
+                            val progress = (downloading.downloadedCount.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = VoltDexDimens.CardPadding)
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = VoltDexDimens.CardPadding)
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onCheckForUpdates,
+                        enabled = !uiState.syncState.isSyncing,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = VoltDexDimens.CardPadding,
+                                vertical = 12.dp
+                            ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Sync,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text(
+                            text = if (uiState.syncState.isSyncing) {
+                                "Checking for updates..."
+                            } else {
+                                "Check for updates"
+                            }
+                        )
+                    }
                 }
             }
 

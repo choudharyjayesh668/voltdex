@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -55,6 +56,33 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     init {
         observePreferences()
         observeSearchTriggers()
+        observeCatalogueChanges()
+    }
+
+    private fun observeCatalogueChanges() {
+        viewModelScope.launch {
+            productRepository.catalogueRevision.drop(1).collectLatest {
+                if (!initialized) return@collectLatest
+                val companies = productRepository.getCompanies()
+                val categories = productRepository.getCategories().map { it.name }
+                val colours = productRepository.getColours()
+                val currentFilter = _uiState.value.filter
+                val validCompany = currentFilter.companyId?.let { cid -> companies.firstOrNull { it.id == cid } }
+                val refreshedFilter = currentFilter.copy(
+                    companyId = validCompany?.id,
+                    companyName = validCompany?.name
+                )
+                _uiState.update {
+                    it.copy(
+                        filter = refreshedFilter,
+                        availableCompanies = companies,
+                        availableCategories = categories,
+                        availableColours = colours
+                    )
+                }
+                executeFirstPage(_uiState.value.query, refreshedFilter)
+            }
+        }
     }
 
     fun initialize(
@@ -292,8 +320,9 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleFavourite(productId: Long) {
+        val remoteUuid = _uiState.value.products.firstOrNull { it.id == productId }?.remoteId
         viewModelScope.launch {
-            userPreferencesRepository.toggleFavourite(productId)
+            userPreferencesRepository.toggleFavourite(productId, remoteUuid)
         }
     }
 

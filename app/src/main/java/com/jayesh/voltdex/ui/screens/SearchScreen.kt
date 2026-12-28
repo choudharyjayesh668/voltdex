@@ -172,7 +172,9 @@ fun SearchScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = VoltDexThemeTokens.colors.secondaryText
             )
-            DemoDataBadge(text = "Demo Data")
+            if (uiState.products.any { it.isDemoData }) {
+                DemoDataBadge(text = "Demo Data")
+            }
         }
 
         when {

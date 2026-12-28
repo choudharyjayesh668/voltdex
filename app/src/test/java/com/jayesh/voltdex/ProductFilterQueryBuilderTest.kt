@@ -40,7 +40,10 @@ class ProductFilterQueryBuilderTest {
         assertEquals(5, filter.activeFilterCount)
 
         val countQuery = ProductFilterQueryBuilder.buildCountQuery("6a switch*", filter)
+        assertTrue(countQuery.sql.contains("CROSS JOIN products p ON p.id = fts.rowid"))
         assertTrue(countQuery.sql.contains("products_fts MATCH ?"))
+        assertTrue(countQuery.sql.contains("p.active = 1"))
+        assertTrue(countQuery.sql.contains("c.active = 1"))
         assertTrue(countQuery.sql.contains("p.company_id = ?"))
         assertTrue(countQuery.sql.contains("p.category = ?"))
         assertTrue(countQuery.sql.contains("p.colour = ?"))
