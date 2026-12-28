@@ -44,7 +44,7 @@ All screenshots display synthetic demonstration data and representative unbrande
 - **Language:** Kotlin `2.2.10`
 - **UI:** Jetpack Compose (BOM `2026.02.01`), Material 3, Navigation Compose `2.8.9`
 - **Database & Search:** Room `2.7.2` (with KSP `2.2.10-2.0.2`), SQLite FTS4
-- **Networking & Sync:** Retrofit `2.11.0`, OkHttp `4.12.0`, Gson `2.11.0` (exact `BigDecimal` parsing), WorkManager `2.10.1`, Lifecycle Process `2.9.4`
+- **Networking & Sync:** Retrofit `2.11.0`, OkHttp `4.12.0`, Gson `2.11.0` (exact `BigDecimal` parsing), WorkManager `2.10.1`, Lifecycle Process `2.9.4`, Firebase Cloud Messaging (BoM `35.3.0`, optional at build time)
 - **Preferences:** Jetpack DataStore Preferences `1.1.4`
 - **Concurrency:** Kotlin Coroutines `1.10.2`, StateFlow
 - **Image Loading:** Coil Compose `2.7.0`
@@ -184,16 +184,64 @@ Explicit non-destructive migrations (`MIGRATION_1_2`, `MIGRATION_2_3`; no `fallb
 - **Concurrency & retries:** `CatalogueSyncEngine` guards runs with a `Mutex` (`tryLock`) and resets loading state on cancellation. WorkManager retries are strictly bounded (`MAX_WORKER_RETRIES = 3`) for offline, snapshot-conflict, and transient failures so future periodic runs remain scheduled cleanly.
 - **Exact INR money conversion:** Gson reads `priceInr` directly into `BigDecimal` via `ExactBigDecimalTypeAdapter` (never through `Double`), and `MoneyConverter.inrToPaise` validates non-negative scale-2 amounts before converting to integer paise.
 
-### Automatic Updates & Future FCM Hook
+### Automatic Updates & Firebase Cloud Messaging (Phase 11.1)
 
 `CatalogueSyncScheduler` triggers synchronization on:
 - App launch (non-blocking background coroutine)
 - Foreground return (`ProcessLifecycleOwner`, 5-minute throttle)
-- Connectivity recovery after an offline failure (`ConnectivityManager.NetworkCallback`)
+- Connectivity recovery after an offline failure or pending remote hint (`ConnectivityManager.NetworkCallback`)
 - Unique periodic WorkManager job (`MIN_PERIODIC_INTERVAL_MILLIS` = 15 min, `NetworkType.CONNECTED`, exponential backoff)
 - Manual **Check for updates** button in Settings
+- Optional silent FCM data-only update hints (`VoltDexFirebaseMessagingService` → `CatalogueSyncTrigger`)
 
-> **Important limitation:** Periodic WorkManager execution is best-effort and governed by Android Doze/battery optimization. It cannot guarantee instant delivery. `CatalogueSyncTrigger.onRemoteVersionHint(versionHint)` provides a clean extension point for a future Firebase Cloud Messaging service without adding Firebase dependencies or credentials now.
+#### Role of Firebase
+
+Firebase Cloud Messaging (FCM) is strictly an **optional push hint channel** that wakes devices earlier when a new catalogue version is published. The Spring Boot + PostgreSQL backend remains the single authoritative source of catalogue data. No Authentication, Firestore, Realtime Database, Storage, Analytics, or Crashlytics SDKs are included.
+
+#### Optional Local Firebase Configuration & Public Builds
+
+This repository is public and never commits `google-services.json`.
+
+- **Without `app/google-services.json` (CI & fresh public clones):** `app/build.gradle.kts` skips the `com.google.gms.google-services` Gradle plugin, sets `BuildConfig.FCM_CONFIGURED = false` and `firebase_messaging_auto_init_enabled = false`, and removes `FirebaseInitProvider` so the app builds and runs without Firebase initialization warnings or failures. All launch, foreground, reconnect, periodic, and manual sync triggers remain active.
+- **With valid `app/google-services.json`:** Place your Firebase Android client config matching package `com.jayesh.voltdex` at `app/google-services.json` (already listed in `.gitignore`). The build validates required fields (`project_id`, `project_number`, `package_name`, `mobilesdk_app_id`, `api_key`), applies `com.google.gms.google-services`, and enables FCM initialization in `VoltDexApplication`. Never commit or share this file.
+- **Google Play services & notifications:** Devices without compatible Google Play services disable FCM cleanly and keep all fallback sync paths. VoltDex strips `POST_NOTIFICATIONS` from the merged manifest and never posts visible notifications, sounds, vibrations, or permission prompts.
+
+#### Topic Separation
+
+Devices subscribe anonymously (no login, no device-token database, no personal data sent to the backend, no token logging):
+
+| Build Type | FCM Topic |
+| --- | --- |
+| `release` (production) | `voltdex-catalogue-v1` |
+| `debug` (development) | `voltdex-catalogue-dev-v1` |
+
+When a Firebase installation registers or a legacy registration token rotates (`onRegistered` / `onNewToken`), `FcmTopicSubscriptionManager` invalidates the previous subscription marker without storing or logging the identifier and re-subscribes idempotently with bounded retries.
+
+#### Expected Backend Message Contract
+
+Send **normal-priority, data-only** FCM messages (no `notification` block) with all values encoded as strings:
+
+```json
+{
+  "type": "catalogue_updated",
+  "catalogueVersion": "17",
+  "schemaVersion": "1"
+}
+```
+
+Validation rules enforced by `CatalogueUpdateMessageParser`:
+- Only the keys `type`, `catalogueVersion`, and `schemaVersion` are allowed (any extra keys such as prices, URLs, credentials, or commands cause rejection).
+- `type` must equal `"catalogue_updated"`.
+- `schemaVersion` must be canonical `"1"`.
+- `catalogueVersion` must be a canonical non-negative base-10 integer fitting in `Long` (rejects negatives, leading zeros, `+` signs, whitespace, decimals, and overflow).
+- Messages are never trusted as product data and never trigger downloads inside Firebase callbacks; valid hints only enqueue the regular network-constrained `CatalogueSyncWorker`.
+
+#### Reliable Delivery, Coalescing & Fallback Limitations
+
+- **Durable coalescing:** `SyncHintCoordinator` persists pending hints (`SharedPrefsPendingSyncHintStore` with synchronous `commit()`) across process death and offline periods. Rapid updates (`17`, `18`, `19`) coalesce to the highest version; updates arriving during an active sync trigger a bounded follow-up pass instead of being dropped by WorkManager's `KEEP` policy.
+- **Invalid future hints & rollback:** Future version hints above what the backend reports are retried only up to `DEFAULT_MAX_FUTURE_HINT_ATTEMPTS` (`2`) before clearing so devices never loop infinitely. Lower out-of-order hints are ignored as push triggers; backend rollbacks continue to be recovered by launch, foreground, 15-minute periodic, and manual syncs.
+- **Deleted messages:** `onDeletedMessages()` records a durable `forceSync` marker and schedules `CatalogueSyncWorker` to reconcile against the backend.
+- **Delivery limitations:** Normal-priority FCM data messages and periodic WorkManager execution are best-effort and may be delayed, batched, or dropped under Android Doze, App Standby, OEM battery savers, or extended offline periods. The 15-minute periodic sync, foreground return check, network recovery, and manual **Check for updates** remain the guaranteed catch-up mechanisms.
 
 ### Image Caching & Origin Safety
 
@@ -239,7 +287,7 @@ The 12 bundled WebP product images in `app/src/main/res/drawable/` are unbranded
 ## Roadmap
 
 - Production HTTPS deployment domain configuration (`voltdex.releaseBackendUrl`)
-- Firebase Cloud Messaging silent push trigger wired to `CatalogueSyncTrigger`
+- Backend FCM sender publishing silent `catalogue_updated` data messages to `voltdex-catalogue-v1` / `voltdex-catalogue-dev-v1`
 - Keyset cursor / snapshot-pinned pagination in backend APIs
 - Search ranking and relevance tuning against real product catalogues
 - Voice search input

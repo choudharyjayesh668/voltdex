@@ -42,9 +42,9 @@ sealed interface SyncResult {
 }
 
 /**
- * Extension point for future push-based version hints (e.g., Firebase Cloud Messaging).
- * No Firebase SDK or credentials are included in this phase.
+ * Extension point for push-based version hints (Firebase Cloud Messaging).
  */
 interface CatalogueSyncTrigger {
     fun onRemoteVersionHint(versionHint: Long)
+    fun onRemoteMessagesDeleted() {}
 }
