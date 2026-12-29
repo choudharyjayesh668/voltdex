@@ -20,23 +20,22 @@ import androidx.work.WorkManager
 import com.jayesh.voltdex.utils.FailedImageTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Coordinates automatic catalogue sync triggers without polling or duplicate workers:
- * - App launch (periodic work has an initial delay so it does not duplicate the launch check)
- * - Foreground return (throttled to 5 minutes, bypassed when recovering from offline failure)
- * - Connectivity recovery after an offline failure or pending remote hint
- * - Unique periodic WorkManager job (minimum 15-minute interval; best-effort delivery)
- * - Silent FCM version hints and deleted-message callbacks via [CatalogueSyncTrigger]
+ * Coordinates automatic catalogue sync triggers STRICTLY when an in-memory authenticated
+ * session is active. Never wakes the app into an authenticated session from a worker,
+ * notification, or reconnect event while signed out.
  */
 class CatalogueSyncScheduler(
     context: Context,
     private val syncEngine: CatalogueSyncEngine,
     private val firebaseSyncManager: FirebaseSyncManager? = null,
+    private val isAuthenticatedProvider: () -> Boolean = { false },
     hintStore: PendingSyncHintStore = SharedPrefsPendingSyncHintStore(context)
 ) : CatalogueSyncTrigger {
 
@@ -45,11 +44,18 @@ class CatalogueSyncScheduler(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val registered = AtomicBoolean(false)
 
+    @Volatile
+    private var activeSyncJob: Job? = null
+
     internal val hintCoordinator = SyncHintCoordinator(
         store = hintStore,
         knownLocalVersion = { syncEngine.syncState.value.catalogueVersion },
-        enqueueOneTimeSync = { enqueueOneTimeSync(ExistingWorkPolicy.KEEP) },
-        scheduleFollowUpSync = { enqueueOneTimeSync(ExistingWorkPolicy.APPEND_OR_REPLACE) }
+        enqueueOneTimeSync = {
+            if (isAuthenticatedProvider()) enqueueOneTimeSync(ExistingWorkPolicy.KEEP)
+        },
+        scheduleFollowUpSync = {
+            if (isAuthenticatedProvider()) enqueueOneTimeSync(ExistingWorkPolicy.APPEND_OR_REPLACE)
+        }
     )
 
     @Volatile
@@ -61,20 +67,37 @@ class CatalogueSyncScheduler(
 
     fun registerAndStart() {
         if (!registered.compareAndSet(false, true)) return
-
-        schedulePeriodicSync()
         registerLifecycleObserver()
         registerNetworkCallback()
         firebaseSyncManager?.ensureSubscribedAsync()
+    }
 
-        scope.launch {
+    /**
+     * Called strictly after a user signs in with a valid in-memory Supabase session.
+     */
+    fun onAuthenticatedSessionStarted() {
+        schedulePeriodicSync()
+        activeSyncJob?.cancel()
+        activeSyncJob = scope.launch {
             syncEngine.hydrateStateFromDb()
             lastForegroundTriggerMs = System.currentTimeMillis()
             runTrackedSync(isManualTrigger = false)
         }
     }
 
+    /**
+     * Called immediately on sign-out to cancel all account-specific background work.
+     */
+    fun cancelForSignOut() {
+        activeSyncJob?.cancel()
+        activeSyncJob = null
+        workManager.cancelUniqueWork(PERIODIC_WORK_NAME)
+        workManager.cancelUniqueWork(ONE_TIME_WORK_NAME)
+        lastForegroundTriggerMs = 0L
+    }
+
     fun schedulePeriodicSync() {
+        if (!isAuthenticatedProvider()) return
         val request = PeriodicWorkRequestBuilder<CatalogueSyncWorker>(
             PeriodicWorkRequest.MIN_PERIODIC_INTERVAL_MILLIS,
             TimeUnit.MILLISECONDS
@@ -92,6 +115,7 @@ class CatalogueSyncScheduler(
     }
 
     fun enqueueOneTimeSync(policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
+        if (!isAuthenticatedProvider()) return
         val request = OneTimeWorkRequestBuilder<CatalogueSyncWorker>()
             .setConstraints(connectedConstraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
@@ -105,30 +129,25 @@ class CatalogueSyncScheduler(
     }
 
     fun triggerManualCheck() {
+        if (!isAuthenticatedProvider()) return
         firebaseSyncManager?.ensureSubscribedAsync()
-        scope.launch {
+        activeSyncJob?.cancel()
+        activeSyncJob = scope.launch {
             lastForegroundTriggerMs = System.currentTimeMillis()
             runTrackedSync(isManualTrigger = true)
         }
     }
 
-    /**
-     * Handles a validated silent FCM catalogue-version hint by persisting it durably and
-     * requesting a regular network-constrained WorkManager sync.
-     */
     override fun onRemoteVersionHint(versionHint: Long) {
         hintCoordinator.onVersionHint(versionHint)
     }
 
-    /**
-     * Handles FCM deleted-message notifications by persisting a force-sync marker and
-     * scheduling a regular WorkManager sync to reconcile with the backend.
-     */
     override fun onRemoteMessagesDeleted() {
         hintCoordinator.onMessagesDeleted()
     }
 
     private suspend fun runTrackedSync(isManualTrigger: Boolean) {
+        if (!isAuthenticatedProvider()) return
         val snapshot = hintCoordinator.captureSnapshot()
         val result = syncEngine.sync(isManualTrigger = isManualTrigger)
         hintCoordinator.onExternalSyncResult(snapshot, result)
@@ -138,6 +157,7 @@ class CatalogueSyncScheduler(
         try {
             ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
+                    if (!isAuthenticatedProvider()) return
                     firebaseSyncManager?.ensureSubscribedAsync()
                     val now = System.currentTimeMillis()
                     if (syncEngine.needsReconnectSync ||
@@ -145,7 +165,8 @@ class CatalogueSyncScheduler(
                         now - lastForegroundTriggerMs >= FOREGROUND_THROTTLE_MS
                     ) {
                         lastForegroundTriggerMs = now
-                        scope.launch {
+                        activeSyncJob?.cancel()
+                        activeSyncJob = scope.launch {
                             runTrackedSync(isManualTrigger = false)
                         }
                     }
@@ -166,6 +187,7 @@ class CatalogueSyncScheduler(
         try {
             connectivityManager.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    if (!isAuthenticatedProvider()) return
                     FailedImageTracker.clear()
                     if (syncEngine.needsReconnectSync || hintCoordinator.hasPendingWork()) {
                         enqueueOneTimeSync()

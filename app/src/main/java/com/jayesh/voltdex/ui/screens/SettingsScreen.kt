@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.ButtonDefaults
@@ -58,7 +59,9 @@ fun SettingsScreen(
     onSelectTheme: (ThemeMode) -> Unit,
     onClearSearchHistory: () -> Unit,
     modifier: Modifier = Modifier,
-    onCheckForUpdates: () -> Unit = {}
+    onCheckForUpdates: () -> Unit = {},
+    signedInEmail: String? = null,
+    onSignOut: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val extendedColors = VoltDexThemeTokens.colors
@@ -309,6 +312,43 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.size(22.dp)
                         )
+                    }
+                }
+            }
+
+            // Account
+            item(key = "section_account") {
+                SettingsSection(title = "Account") {
+                    if (!signedInEmail.isNullOrBlank()) {
+                        SettingsInfoRow(
+                            label = "Signed in as",
+                            value = signedInEmail
+                        )
+                        HorizontalDivider(
+                            color = extendedColors.border,
+                            modifier = Modifier.padding(horizontal = VoltDexDimens.CardPadding)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = VoltDexDimens.CardPadding,
+                                vertical = 12.dp
+                            ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("Sign out")
                     }
                 }
             }

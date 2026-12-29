@@ -60,6 +60,8 @@ object FailedImageTracker {
 
 object ProductImageResolver {
     const val DEMO_SCHEME = "demo://"
+    const val STORAGE_SCHEME = "storage://"
+    const val PRODUCT_IMAGES_BUCKET = "product-images"
 
     private val knownFallbackCategories = setOf(
         "switches",
@@ -157,6 +159,22 @@ object ProductImageResolver {
         }
 
         val resolved: HttpUrl = when {
+            candidate.startsWith(STORAGE_SCHEME, ignoreCase = true) -> {
+                val remainder = candidate.substring(STORAGE_SCHEME.length).trimStart('/')
+                if (remainder.isEmpty() || remainder.contains("..") || remainder.contains("\\")) return null
+                val qIdx = remainder.indexOf('?')
+                val pathPart = if (qIdx >= 0) remainder.substring(0, qIdx) else remainder
+                val queryPart = if (qIdx >= 0) remainder.substring(qIdx + 1) else null
+                val builder = validatedBase.newBuilder()
+                    .encodedPath("/storage/v1/object/authenticated/$pathPart")
+                    .fragment(null)
+                if (!queryPart.isNullOrBlank()) {
+                    builder.encodedQuery(queryPart)
+                } else {
+                    builder.query(null)
+                }
+                builder.build()
+            }
             candidate.startsWith("/") -> {
                 val originOnly = validatedBase.newBuilder()
                     .encodedPath("/")

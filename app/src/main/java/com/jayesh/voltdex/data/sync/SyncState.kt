@@ -38,6 +38,7 @@ sealed interface SyncResult {
     data class ConflictRetryLater(val reason: String) : SyncResult
     data class Failed(val reason: String, val retryable: Boolean) : SyncResult
     data object NotConfigured : SyncResult
+    data object NotAuthenticated : SyncResult
     data object AlreadyRunning : SyncResult
 }
 

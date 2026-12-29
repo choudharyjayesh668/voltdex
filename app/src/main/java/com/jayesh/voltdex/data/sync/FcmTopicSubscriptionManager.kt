@@ -3,6 +3,7 @@ package com.jayesh.voltdex.data.sync
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -47,13 +48,13 @@ class SharedPrefsSubscriptionStateStore(context: Context) : SubscriptionStateSto
 
     @SuppressLint("ApplySharedPref")
     override fun write(state: SubscriptionState) {
-        // commit() ensures pending topic cleanup and subscription state survive process exit.
-        prefs.edit()
-            .putString(KEY_SUBSCRIBED_TOPIC, state.subscribedTopic)
-            .putLong(KEY_TOKEN_GENERATION, state.tokenGeneration)
-            .putLong(KEY_SUBSCRIBED_TOKEN_GENERATION, state.subscribedTokenGeneration)
-            .putString(KEY_PENDING_UNSUBSCRIBE_TOPIC, state.pendingUnsubscribeTopic)
-            .commit()
+        // commit = true ensures pending topic cleanup and subscription state survive process exit.
+        prefs.edit(commit = true) {
+            putString(KEY_SUBSCRIBED_TOPIC, state.subscribedTopic)
+            putLong(KEY_TOKEN_GENERATION, state.tokenGeneration)
+            putLong(KEY_SUBSCRIBED_TOKEN_GENERATION, state.subscribedTokenGeneration)
+            putString(KEY_PENDING_UNSUBSCRIBE_TOPIC, state.pendingUnsubscribeTopic)
+        }
     }
 
     companion object {

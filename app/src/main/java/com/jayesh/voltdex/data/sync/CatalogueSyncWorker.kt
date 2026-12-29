@@ -40,6 +40,7 @@ class CatalogueSyncWorker(
             is SyncResult.IncrementalSyncComplete,
             is SyncResult.UpToDate,
             is SyncResult.NotConfigured,
+            is SyncResult.NotAuthenticated,
             is SyncResult.AlreadyRunning -> Result.success()
             is SyncResult.Offline,
             is SyncResult.ConflictRetryLater -> if (runAttemptCount < MAX_WORKER_RETRIES) {

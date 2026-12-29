@@ -28,6 +28,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val container = VoltDexAppContainer.getInstance(application)
     private val productRepository = container.productRepository
     private val userPreferencesRepository = container.userPreferencesRepository
+    private val deviceThemeRepository = container.deviceThemeRepository
     private val syncEngine = container.catalogueSyncEngine
     private val syncScheduler = container.catalogueSyncScheduler
 
@@ -43,7 +44,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private fun observePreferences() {
         viewModelScope.launch {
-            userPreferencesRepository.themeMode.collectLatest { mode ->
+            deviceThemeRepository.themeMode.collectLatest { mode ->
                 _uiState.update { it.copy(themeMode = mode) }
             }
         }
@@ -105,7 +106,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
-            userPreferencesRepository.setThemeMode(mode)
+            deviceThemeRepository.setThemeMode(mode)
         }
     }
 
