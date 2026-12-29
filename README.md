@@ -21,7 +21,7 @@ VoltDex uses MVVM with unidirectional `StateFlow` updates from ViewModels to Jet
 ```mermaid
 flowchart LR
     subgraph Android["VoltDex Android Client (Kotlin + Compose)"]
-        AUTH["AuthScreen (Login / Register)"] --> SM["SupabaseSessionManager (In-Memory Tokens)"]
+        AUTH["AuthScreen (Login / Register)"] --> SM["SupabaseSessionManager (Keystore-Encrypted Session)"]
         SM --> NAV["VoltDexApp Navigation"]
         NAV --> CAT["Catalogue Screens (Home, Brands, Search, Details, Saved, Settings)"]
         NAV --> ADM["Owner Admin Screen (Overview, Companies, Products, Import, Images, History)"]
@@ -62,14 +62,16 @@ All screenshots display synthetic demonstration data and representative unbrande
 ### Authentication & Authorization
 
 - **Dedicated Login and Registration screens:** `AuthScreen` hosts separate `LoginScreen` and `RegisterScreen` views with animated transitions, password visibility toggles, client-side validation, and non-revealing error feedback.
-- **Session policy:** Cold start always opens the authentication flow (no catalogue flash, no automatic login, no guest mode). Access and refresh tokens live strictly in memory inside `SupabaseSessionManager`, with `Mutex`-serialized token refresh and zero disk persistence.
-- **Volatile password handling:** Form passwords are stored strictly in `remember` state (never `rememberSaveable`, logs, or saved bundles) and discarded on screen switch or sign-in.
+- **Persistent encrypted session policy:** Authenticated sessions persist across closing the app, removing it from recents, device restarts, and APK upgrades (same package and signing key) via `AndroidKeystoreSessionStore`. Only non-password session material (refresh token, access token, user ID, email, expiry, and normalized backend origin) is stored in app-private `SharedPreferences` (`voltdex_secure_session`), encrypted with an `AndroidKeyStore` AES-256-GCM key (randomized IV per write, synchronous `commit()`).
+- **Automatic restoration & token refresh:** On cold start and network reconnect, `SupabaseSessionManager` restores the encrypted session matching the configured backend origin, refreshes expired or near-expiry tokens through a `Mutex`-serialized flow (`getValidAccessToken()` / `restoreSessionIfNeeded()`), and immediately persists rotated refresh tokens. `SupabaseRpcClient` performs a single refresh-and-retry on HTTP `401` (or code `28000`) while keeping `403`/`42501` and `500`/`40001` fail-closed.
+- **Offline resilience & revocation:** Temporary network loss, timeouts, captive-portal responses, HTTP `429`, and `5xx` outages raise `SupabaseTransientAuthException` and **never** log users out or erase saved tokens. Non-transient refresh rejections (`400`/`401`/`403`) or invalid/corrupted ciphertext immediately clear saved auth state and require signing in again.
+- **Volatile password handling:** User passwords are never persisted. Form passwords are stored strictly in `remember` state (never `rememberSaveable`, logs, or saved bundles) and discarded on screen switch or sign-in.
 - **Account isolation & backup safety:** Favourites and recent searches are scoped per authenticated user ID (`voltdex_account_<uid>`). Legacy pre-migration bookmarks remain untouched and unexposed to new accounts. Android Auto Backup is disabled (`allowBackup="false"` with explicit `backup_rules.xml` and `data_extraction_rules.xml` exclusions).
-- **Clean sign-out:** Clears the navigation back stack (keyed by `userId` and `isOwner`), cancels account-specific work, discards in-memory tokens and privileged state, and returns to Login.
+- **Clean sign-out:** Clears the navigation back stack (keyed by `userId` and `isOwner`), cancels account-specific work, wipes in-memory and Keystore-encrypted persisted tokens synchronously (even while offline), revokes the server session best-effort, and returns to Login.
 
 ### Owner-Only Administration
 
-The **Admin** destination appears in the bottom navigation bar and navigation graph strictly when the database RPC `public.is_current_user_owner()` returns `true` for the authenticated `auth.uid()`—never based on email strings, client flags, or editable metadata. Privileged operations re-verify ownership on the server and automatically revoke the Admin tab on `accessRevoked`.
+The **Admin** destination appears in the bottom navigation bar and navigation graph strictly when the database RPC `public.is_current_user_owner()` returns `true` for the authenticated `auth.uid()`—never based on email strings, client flags, or editable metadata. Admin status (`isOwner`) is **never** persisted to disk; restored sessions always start fail-closed (`isOwner = false`) until the server-side RPC confirms ownership. Privileged operations re-verify ownership on the server and automatically revoke the Admin tab on `accessRevoked` (while transient network errors keep the user signed in without escalating privileges).
 
 The native Admin panel includes six tabs:
 - **Overview:** Catalogue summary metrics, current version, and Supabase Free-plan storage usage.
@@ -94,11 +96,11 @@ The native Admin panel includes six tabs:
 - **Automatic triggers (`CatalogueSyncScheduler`):** Synchronizes on authentication, foreground return (`ProcessLifecycleOwner`), connectivity recovery (`NetworkCallback`), periodic WorkManager execution (15-minute minimum interval, network-constrained, bounded retries), manual **Check for updates** in Settings, and optional silent FCM data-only hints.
 - **Optional FCM push hints:** Disabled by default without `app/google-services.json` (`BuildConfig.FCM_CONFIGURED = false`, `FirebaseInitProvider` removed). When configured, subscribes anonymously to `voltdex-catalogue-v1` (release) or `voltdex-catalogue-dev-v1` (debug) and validates strict data-only `catalogue_updated` payloads via `CatalogueUpdateMessageParser`.
 
-### Offline Search & Session Limitations
+### Offline Search & Session Behaviour
 
 - **SQLite FTS4 search:** Multi-keyword, case-insensitive, prefix matching with electrical terminology normalization (`6 amp` -> `6a`, `2.5 mm` -> `2_5mm`, `cable` -> `wire`), exact token boundaries for current ratings (`6a` does not match `16a`), and safe query sanitization.
 - **Multi-facet filtering & sorting:** Filters across brand, category, colour, and INR price range with parameterized SQLite queries and incremental pagination.
-- **Session limitation:** Once signed in and synced during an active process, browsing, search, saved products, and cached thumbnails continue working completely offline if connectivity drops. However, because tokens are held strictly in memory, a **cold start while offline** cannot restore an authenticated session and displays a connection error with retry. Admin operations always require live network verification.
+- **Offline session behaviour:** Previously signed-in users remain signed in when reopening the app offline (including after closing the app, swiping from recents, restarting the device, or updating the APK) and can continue browsing, searching, and viewing saved products and cached thumbnails. Token refresh and live sync resume automatically when connectivity returns; temporary outages never clear saved sessions. First-time sign-in and all Admin operations require live network verification.
 
 ### Product Image Management
 
@@ -135,7 +137,7 @@ app/src/main/java/com/jayesh/voltdex/
 │   ├── entity/       # CompanyEntity, ProductEntity, ProductFtsEntity
 │   ├── local/        # VoltDexDatabase, AccountPreferencesManager, VoltDexAppContainer, VoltDexImageLoader
 │   ├── repository/   # ProductRepository, UserPreferencesRepository
-│   ├── supabase/     # SupabaseConfig, SupabaseAuthClient, SupabaseSessionManager, SupabaseRpcClient, SupabaseCatalogueDataSource
+│   ├── supabase/     # SupabaseConfig, SupabaseAuthClient, SupabaseSessionStore, SupabaseSessionManager, SupabaseRpcClient, SupabaseCatalogueDataSource
 │   └── sync/         # CatalogueSyncEngine, CatalogueSyncScheduler, CatalogueSyncWorker, FCM helpers
 ├── domain/model/     # Product, ProductDetail, Company, SearchFilter, ThemeMode
 ├── ui/
@@ -263,7 +265,7 @@ After an untimed 500-product JIT/SQLite warmup, 3 interleaved A/B rounds at 10k 
 ## Current Limitations & Roadmap
 
 ### Current Limitations
-- Cold start offline cannot enter the catalogue because sessions are intentionally held in memory only.
+- First-time sign-in, server-side owner verification for Admin access, and live catalogue sync require an internet connection (previously signed-in users retain full offline catalogue access until revoked or explicitly logged out).
 - Test-environment Supabase configuration omits email confirmation, password reset UI, OTP, and social login.
 - Normal-priority FCM data messages and WorkManager periodic jobs are best-effort under Doze/OEM battery optimizations; foreground return, reconnect, and manual refresh provide guaranteed catch-up.
 - Benchmarks above reflect local emulator + `MockWebServer` SQLite measurements, not live mobile-network Supabase throughput.
