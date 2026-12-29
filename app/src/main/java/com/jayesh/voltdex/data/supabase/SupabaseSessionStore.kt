@@ -40,14 +40,20 @@ data class StoredSupabaseSession(
 
 interface SupabaseSessionStore {
     fun load(): StoredSupabaseSession?
-    fun save(session: StoredSupabaseSession)
-    fun clear()
+    fun save(session: StoredSupabaseSession): Boolean
+    fun clear(): Boolean
 }
 
 interface SessionCipher {
     fun encrypt(plaintext: ByteArray): ByteArray
     fun decrypt(ciphertext: ByteArray): ByteArray
     fun resetKey()
+}
+
+interface SessionPreferences {
+    fun getString(key: String): String?
+    fun putStringCommit(key: String, value: String): Boolean
+    fun removeCommit(key: String): Boolean
 }
 
 /**
@@ -188,21 +194,49 @@ class AndroidKeystoreSessionCipher(
     }
 }
 
+private class SharedPrefsSessionPreferences(
+    context: Context,
+    prefsName: String
+) : SessionPreferences {
+    private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    override fun getString(key: String): String? = prefs.getString(key, null)
+
+    override fun putStringCommit(key: String, value: String): Boolean =
+        prefs.edit().putString(key, value).commit()
+
+    override fun removeCommit(key: String): Boolean =
+        prefs.edit().remove(key).commit()
+}
+
 /**
  * Persists AES-256-GCM encrypted session blobs inside app-private [SharedPreferences].
  * Backups and device transfers are already disabled via manifest + backup XML rules.
+ *
+ * Durability and erasure guarantees:
+ * - Uses synchronous `commit()` and checks every write/delete return value.
+ * - On failed writes, retries once; if still failing, wipes any stale persisted entry.
+ * - On failed deletes, retries once; if still failing, resets the Keystore key so any
+ *   leftover ciphertext becomes cryptographically unrecoverable.
  */
-class AndroidKeystoreSessionStore(
-    context: Context,
-    private val cipher: SessionCipher = AndroidKeystoreSessionCipher(),
-    prefsName: String = PREFS_NAME
+class AndroidKeystoreSessionStore internal constructor(
+    private val preferences: SessionPreferences,
+    private val cipher: SessionCipher
 ) : SupabaseSessionStore {
 
-    private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    constructor(
+        context: Context,
+        cipher: SessionCipher = AndroidKeystoreSessionCipher(),
+        prefsName: String = PREFS_NAME
+    ) : this(
+        preferences = SharedPrefsSessionPreferences(context, prefsName),
+        cipher = cipher
+    )
+
     private val lock = Any()
 
     override fun load(): StoredSupabaseSession? = synchronized(lock) {
-        val encoded = prefs.getString(KEY_SESSION_BLOB, null) ?: return null
+        val encoded = preferences.getString(KEY_SESSION_BLOB) ?: return null
         if (encoded.isBlank()) {
             clearUnlocked()
             return null
@@ -223,10 +257,10 @@ class AndroidKeystoreSessionStore(
         }
     }
 
-    override fun save(session: StoredSupabaseSession): Unit = synchronized(lock) {
+    override fun save(session: StoredSupabaseSession): Boolean = synchronized(lock) {
         if (!session.isStructurallyValid()) {
             clearUnlocked()
-            return
+            return false
         }
         val plaintext = StoredSessionCodec.encode(session)
         val encrypted = try {
@@ -238,19 +272,35 @@ class AndroidKeystoreSessionStore(
                 cipher.encrypt(plaintext)
             } catch (_: Exception) {
                 clearUnlocked()
-                return
+                return false
             }
         }
         val encoded = Base64.getEncoder().encodeToString(encrypted)
-        prefs.edit().putString(KEY_SESSION_BLOB, encoded).commit()
+        if (preferences.putStringCommit(KEY_SESSION_BLOB, encoded)) {
+            return true
+        }
+        // Retry synchronous commit once before wiping any stale session entry.
+        if (preferences.putStringCommit(KEY_SESSION_BLOB, encoded)) {
+            return true
+        }
+        clearUnlocked()
+        return false
     }
 
-    override fun clear(): Unit = synchronized(lock) {
+    override fun clear(): Boolean = synchronized(lock) {
         clearUnlocked()
     }
 
-    private fun clearUnlocked() {
-        prefs.edit().remove(KEY_SESSION_BLOB).commit()
+    private fun clearUnlocked(): Boolean {
+        if (preferences.removeCommit(KEY_SESSION_BLOB)) {
+            return true
+        }
+        if (preferences.removeCommit(KEY_SESSION_BLOB)) {
+            return true
+        }
+        // Cryptographic erasure: destroy the encryption key so any leftover blob cannot be decrypted.
+        cipher.resetKey()
+        return false
     }
 
     companion object {

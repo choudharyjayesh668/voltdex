@@ -173,15 +173,15 @@ class SupabaseRpcClient(
         @Suppress("UNUSED_PARAMETER") cfg: SupabaseConfig.ValidationResult.Valid,
         block: (token: String) -> T
     ): T {
-        val initialToken = sessionManager.getValidAccessToken()
+        val (initialToken, requestGen) = sessionManager.getValidAccessTokenWithGeneration()
         return try {
             block(initialToken)
         } catch (_: HttpUnauthorizedSignal) {
-            val refreshedToken = sessionManager.refreshAfterUnauthorized(initialToken)
+            val refreshedToken = sessionManager.refreshAfterUnauthorized(initialToken, requestGen)
             try {
                 block(refreshedToken)
             } catch (_: HttpUnauthorizedSignal) {
-                sessionManager.clearSessionLocally()
+                sessionManager.clearSessionIfGenerationMatches(requestGen)
                 throw SupabaseAuthExpiredException()
             }
         }

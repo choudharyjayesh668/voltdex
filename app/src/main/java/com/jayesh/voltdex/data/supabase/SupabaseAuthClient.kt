@@ -254,7 +254,8 @@ class SupabaseAuthClient(
                 when {
                     response.code == 401 -> OwnerCheckResult.Unauthorized
                     response.code == 403 -> OwnerCheckResult.NotOwner
-                    response.code == 429 || response.code >= 500 -> OwnerCheckResult.TransientFailure
+                    response.code == 408 || response.code == 429 || response.code >= 500 ->
+                        OwnerCheckResult.TransientFailure
                     !response.isSuccessful -> OwnerCheckResult.NotOwner
                     response.body?.string()?.trim().equals("true", ignoreCase = true) ->
                         OwnerCheckResult.Owner
@@ -277,12 +278,19 @@ class SupabaseAuthClient(
         val parsed = runCatching { gson.fromJson(rawBody, SupabaseErrorDto::class.java) }.getOrNull()
         val code = parsed?.errorCode?.lowercase().orEmpty()
         val desc = (parsed?.errorDescription ?: parsed?.msg ?: parsed?.message).orEmpty().lowercase()
-        val isTransient = statusCode == 429 || code.contains("rate_limit") || statusCode >= 500
+        val isDefinitiveRejection = statusCode == 400 || statusCode == 401 || statusCode == 403
+        val isRateLimited = statusCode == 429 || code.contains("rate_limit")
+        val isTransient = isRateLimited ||
+            statusCode == 408 ||
+            statusCode >= 500 ||
+            (isRefresh && !isDefinitiveRejection)
 
         val message = when {
-            statusCode == 429 || code.contains("rate_limit") ->
+            isRateLimited ->
                 "Too many attempts. Please wait a moment and try again."
-            isRefresh && (statusCode == 400 || statusCode == 401 || statusCode == 403) ->
+            statusCode == 408 ->
+                "Authentication request timed out. Please try again."
+            isRefresh && isDefinitiveRejection ->
                 "Your session expired or was revoked. Please sign in again."
             isSignUp && (code.contains("user_already_exists") || desc.contains("already registered")) ->
                 "Unable to create account with these details. If you already have an account, sign in instead."
