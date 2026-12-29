@@ -4,3 +4,10 @@
 -keepclassmembers,allowobfuscation interface com.jayesh.voltdex.data.remote.VoltDexCatalogueApi {
     @retrofit2.http.* <methods>;
 }
+
+# Prevent R8 from repackaging classes out of their packages under AGP 9.5.3 optimization.packageScope.
+# Without this, R8 moves public abstract Kotlin stdlib facade classes (e.g., StringsKt__StringNumberConversionsJVMKt,
+# SequencesKt___SequencesJvmKt) into the default package while leaving their package-private superclasses
+# (e.g., kotlin.text.StringsKt__IndentKt, kotlin.sequences.SequencesKt__SequenceBuilderKt) in their original package,
+# causing IllegalAccessError at startup inside WorkManager/Room initialization.
+-dontrepackage
