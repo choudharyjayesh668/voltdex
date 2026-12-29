@@ -17,7 +17,7 @@ import java.net.UnknownHostException
 
 /**
  * Pure OkHttp client for Supabase GoTrue Auth + server-side owner verification RPC.
- * Never persists credentials or tokens to disk, never logs passwords or tokens,
+ * Never persists credentials or tokens directly, never logs passwords or tokens,
  * and never trusts client-supplied roles or email strings.
  */
 class SupabaseAuthClient(
@@ -45,7 +45,7 @@ class SupabaseAuthClient(
             .withSupabaseHeaders(publishableKey)
             .post(payload.toString().toJsonBody())
             .build()
-        executeAuthTokenRequest(request, baseUrl, publishableKey, isSignUp = false)
+        executeAuthTokenRequest(request, baseUrl, publishableKey, isSignUp = false, isRefresh = false)
     }
 
     suspend fun signUp(
@@ -64,7 +64,7 @@ class SupabaseAuthClient(
             .withSupabaseHeaders(publishableKey)
             .post(payload.toString().toJsonBody())
             .build()
-        executeAuthTokenRequest(request, baseUrl, publishableKey, isSignUp = true)
+        executeAuthTokenRequest(request, baseUrl, publishableKey, isSignUp = true, isRefresh = false)
     }
 
     suspend fun refreshSession(
@@ -84,7 +84,7 @@ class SupabaseAuthClient(
             .withSupabaseHeaders(publishableKey)
             .post(payload.toString().toJsonBody())
             .build()
-        executeAuthTokenRequest(request, baseUrl, publishableKey, isSignUp = false)
+        executeAuthTokenRequest(request, baseUrl, publishableKey, isSignUp = false, isRefresh = true)
     }
 
     suspend fun signOut(
@@ -101,8 +101,20 @@ class SupabaseAuthClient(
         try {
             httpClient.newCall(request).execute().use { /* best-effort server sign-out */ }
         } catch (_: IOException) {
-            // In-memory state is always cleared regardless of network failure.
+            // Local session and persisted tokens are always cleared regardless of network failure.
         }
+    }
+
+    /**
+     * Authoritative server-side check against `private.app_owner` bound to `auth.uid()`.
+     * Distinguishes definitive denial from 401 and transient network/server errors.
+     */
+    suspend fun checkOwnerStatus(
+        baseUrl: HttpUrl,
+        publishableKey: String,
+        accessToken: String
+    ): OwnerCheckResult = withContext(Dispatchers.IO) {
+        checkOwnerStatusBlocking(baseUrl, publishableKey, accessToken)
     }
 
     /**
@@ -113,46 +125,35 @@ class SupabaseAuthClient(
         baseUrl: HttpUrl,
         publishableKey: String,
         accessToken: String
-    ): Boolean = withContext(Dispatchers.IO) {
-        val url = SupabaseHttpFactory.resolveEndpoint(baseUrl, "rest/v1/rpc/is_current_user_owner")
-        val request = Request.Builder()
-            .url(url)
-            .withSupabaseHeaders(publishableKey, accessToken)
-            .post("{}".toJsonBody())
-            .build()
-        try {
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    if (response.code == 401) throw SupabaseAuthExpiredException()
-                    return@withContext false
-                }
-                val body = response.body?.string()?.trim().orEmpty()
-                body.equals("true", ignoreCase = true)
-            }
-        } catch (e: SupabaseAuthExpiredException) {
-            throw e
-        } catch (_: Exception) {
-            false
-        }
+    ): Boolean = when (checkOwnerStatus(baseUrl, publishableKey, accessToken)) {
+        OwnerCheckResult.Owner -> true
+        OwnerCheckResult.Unauthorized -> throw SupabaseAuthExpiredException()
+        OwnerCheckResult.NotOwner,
+        OwnerCheckResult.TransientFailure -> false
     }
 
     private fun executeAuthTokenRequest(
         request: Request,
         baseUrl: HttpUrl,
         publishableKey: String,
-        isSignUp: Boolean
+        isSignUp: Boolean,
+        isRefresh: Boolean
     ): AuthResult {
         return try {
             httpClient.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    return mapAuthError(response.code, rawBody, isSignUp)
+                    return mapAuthError(response.code, rawBody, isSignUp, isRefresh)
                 }
 
                 val dto = try {
                     gson.fromJson(rawBody, SupabaseTokenResponseDto::class.java)
                 } catch (_: Exception) {
-                    return AuthResult.Error("Received an invalid response from authentication server.")
+                    return AuthResult.Error(
+                        message = "Received an invalid response from authentication server.",
+                        isOffline = false,
+                        isTransient = isRefresh
+                    )
                 }
 
                 val accessToken = dto?.accessToken?.takeIf { it.isNotBlank() }
@@ -166,76 +167,123 @@ class SupabaseAuthClient(
                             "Account created, but email confirmation is required before signing in. Return to sign-in after confirming."
                         )
                     } else {
-                        AuthResult.Error("Sign-in did not return an active session. Please try again.")
+                        AuthResult.Error(
+                            message = "Sign-in did not return an active session. Please try again.",
+                            isOffline = false,
+                            isTransient = isRefresh
+                        )
                     }
                 }
 
                 val nowSec = clockSec()
                 val expiresAt = dto.expiresAt ?: (nowSec + (dto.expiresIn ?: 3600L))
-                val isOwner = try {
-                    checkIsOwnerBlocking(baseUrl, publishableKey, accessToken)
-                } catch (_: SupabaseAuthExpiredException) {
-                    return AuthResult.Error("Session expired immediately. Please sign in again.")
-                } catch (_: Exception) {
-                    // Fail closed to ordinary user; admin actions always re-verify ownership live.
-                    false
+                val ownerCheck = checkOwnerStatusBlocking(baseUrl, publishableKey, accessToken)
+                val isOwner: Boolean
+                val ownerVerified: Boolean
+                when (ownerCheck) {
+                    OwnerCheckResult.Owner -> {
+                        isOwner = true
+                        ownerVerified = true
+                    }
+                    OwnerCheckResult.NotOwner -> {
+                        isOwner = false
+                        ownerVerified = true
+                    }
+                    OwnerCheckResult.Unauthorized -> {
+                        if (!isRefresh) {
+                            return AuthResult.Error("Session expired immediately. Please sign in again.")
+                        }
+                        // Preserve rotated refresh token; caller will re-verify owner status live.
+                        isOwner = false
+                        ownerVerified = false
+                    }
+                    OwnerCheckResult.TransientFailure -> {
+                        isOwner = false
+                        ownerVerified = false
+                    }
                 }
 
                 AuthResult.Authenticated(
-                    SupabaseSession(
+                    session = SupabaseSession(
                         accessToken = accessToken,
                         refreshToken = refreshToken,
                         userId = userId,
                         email = email,
                         expiresAtEpochSec = expiresAt,
                         isOwner = isOwner
-                    )
+                    ),
+                    ownerVerified = ownerVerified
                 )
             }
-        } catch (e: Exception) {
-            val isOffline = e is UnknownHostException ||
+        } catch (e: IOException) {
+            val isConnectivity = e is UnknownHostException ||
                 e is ConnectException ||
                 e is NoRouteToHostException ||
                 e is SocketTimeoutException
             AuthResult.Error(
-                message = if (isOffline) {
+                message = if (isConnectivity) {
                     "No internet connection. Connect and try again."
                 } else {
                     "Unable to reach the authentication service. Please try again."
                 },
-                isOffline = isOffline
+                isOffline = true,
+                isTransient = true
+            )
+        } catch (_: Exception) {
+            AuthResult.Error(
+                message = "Unable to reach the authentication service. Please try again.",
+                isOffline = false,
+                isTransient = isRefresh
             )
         }
     }
 
-    private fun checkIsOwnerBlocking(
+    private fun checkOwnerStatusBlocking(
         baseUrl: HttpUrl,
         publishableKey: String,
         accessToken: String
-    ): Boolean {
+    ): OwnerCheckResult {
         val url = SupabaseHttpFactory.resolveEndpoint(baseUrl, "rest/v1/rpc/is_current_user_owner")
         val request = Request.Builder()
             .url(url)
             .withSupabaseHeaders(publishableKey, accessToken)
             .post("{}".toJsonBody())
             .build()
-        return httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                if (response.code == 401) throw SupabaseAuthExpiredException()
-                return@use false
+        return try {
+            httpClient.newCall(request).execute().use { response ->
+                when {
+                    response.code == 401 -> OwnerCheckResult.Unauthorized
+                    response.code == 403 -> OwnerCheckResult.NotOwner
+                    response.code == 429 || response.code >= 500 -> OwnerCheckResult.TransientFailure
+                    !response.isSuccessful -> OwnerCheckResult.NotOwner
+                    response.body?.string()?.trim().equals("true", ignoreCase = true) ->
+                        OwnerCheckResult.Owner
+                    else -> OwnerCheckResult.NotOwner
+                }
             }
-            response.body?.string()?.trim().equals("true", ignoreCase = true)
+        } catch (_: IOException) {
+            OwnerCheckResult.TransientFailure
+        } catch (_: Exception) {
+            OwnerCheckResult.TransientFailure
         }
     }
 
-    private fun mapAuthError(statusCode: Int, rawBody: String, isSignUp: Boolean): AuthResult.Error {
+    private fun mapAuthError(
+        statusCode: Int,
+        rawBody: String,
+        isSignUp: Boolean,
+        isRefresh: Boolean
+    ): AuthResult.Error {
         val parsed = runCatching { gson.fromJson(rawBody, SupabaseErrorDto::class.java) }.getOrNull()
         val code = parsed?.errorCode?.lowercase().orEmpty()
         val desc = (parsed?.errorDescription ?: parsed?.msg ?: parsed?.message).orEmpty().lowercase()
+        val isTransient = statusCode == 429 || code.contains("rate_limit") || statusCode >= 500
 
         val message = when {
             statusCode == 429 || code.contains("rate_limit") ->
                 "Too many attempts. Please wait a moment and try again."
+            isRefresh && (statusCode == 400 || statusCode == 401 || statusCode == 403) ->
+                "Your session expired or was revoked. Please sign in again."
             isSignUp && (code.contains("user_already_exists") || desc.contains("already registered")) ->
                 "Unable to create account with these details. If you already have an account, sign in instead."
             isSignUp && (code.contains("weak_password") || desc.contains("password")) ->
@@ -255,6 +303,6 @@ class SupabaseAuthClient(
             else ->
                 if (isSignUp) "Could not create account. Please try again." else "Sign-in failed. Please try again."
         }
-        return AuthResult.Error(message = message, isOffline = false)
+        return AuthResult.Error(message = message, isOffline = false, isTransient = isTransient)
     }
 }

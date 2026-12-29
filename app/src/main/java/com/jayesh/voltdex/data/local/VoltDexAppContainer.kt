@@ -5,11 +5,13 @@ import com.jayesh.voltdex.BuildConfig
 import com.jayesh.voltdex.data.admin.AdminRepository
 import com.jayesh.voltdex.data.repository.ProductRepository
 import com.jayesh.voltdex.data.repository.UserPreferencesRepository
+import com.jayesh.voltdex.data.supabase.AndroidKeystoreSessionStore
 import com.jayesh.voltdex.data.supabase.SupabaseAuthClient
 import com.jayesh.voltdex.data.supabase.SupabaseCatalogueDataSource
 import com.jayesh.voltdex.data.supabase.SupabaseHttpFactory
 import com.jayesh.voltdex.data.supabase.SupabaseRpcClient
 import com.jayesh.voltdex.data.supabase.SupabaseSessionManager
+import com.jayesh.voltdex.data.supabase.SupabaseSessionStore
 import com.jayesh.voltdex.data.sync.CatalogueSyncEngine
 import com.jayesh.voltdex.data.sync.CatalogueSyncScheduler
 import com.jayesh.voltdex.data.sync.FirebaseSyncManager
@@ -34,6 +36,10 @@ class VoltDexAppContainer private constructor(context: Context) {
         )
     }
 
+    val sessionStore: SupabaseSessionStore by lazy {
+        AndroidKeystoreSessionStore(appContext)
+    }
+
     val sessionManager: SupabaseSessionManager by lazy {
         SupabaseSessionManager(
             rawUrl = BuildConfig.SUPABASE_URL,
@@ -48,7 +54,8 @@ class VoltDexAppContainer private constructor(context: Context) {
                 catalogueSyncScheduler.cancelForSignOut()
                 FailedImageTracker.clear()
                 VoltDexImageLoader.clearCaches(appContext)
-            }
+            },
+            sessionStore = sessionStore
         ).also {
             VoltDexImageLoader.attachSessionManager(it)
         }
@@ -134,7 +141,8 @@ class VoltDexAppContainer private constructor(context: Context) {
             context = appContext,
             syncEngine = catalogueSyncEngine,
             firebaseSyncManager = firebaseSyncManager,
-            isAuthenticatedProvider = { sessionManager.isSignedIn }
+            isAuthenticatedProvider = { sessionManager.isSignedIn },
+            onBeforeSync = { sessionManager.restoreSessionIfNeeded() }
         )
     }
 

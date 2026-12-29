@@ -11,13 +11,12 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
 import java.lang.reflect.Type
 
 /**
  * Authenticated PostgREST RPC and private Storage client.
- * Uses strictly in-memory tokens from [SupabaseSessionManager], disables redirects
- * so auth headers cannot leak, and fails closed on 401/403/42501.
+ * Uses tokens from [SupabaseSessionManager], disables redirects so auth headers cannot leak,
+ * refreshes once on HTTP 401 before signing out, and fails closed on 403/42501.
  */
 class SupabaseRpcClient(
     private val sessionManager: SupabaseSessionManager,
@@ -30,20 +29,21 @@ class SupabaseRpcClient(
     ): String = withContext(Dispatchers.IO) {
         val cfg = sessionManager.validConfig
             ?: throw SupabaseApiException(0, "Supabase is not configured.")
-        val token = sessionManager.getValidAccessToken()
         val url = SupabaseHttpFactory.resolveEndpoint(cfg.baseUrl, "rest/v1/rpc/$functionName")
-        val request = Request.Builder()
-            .url(url)
-            .withSupabaseHeaders(cfg.publishableKey, token)
-            .post(params.toString().toJsonBody())
-            .build()
-
-        httpClient.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw mapHttpError(response.code, body)
+        val bodyJson = params.toString()
+        executeWithSingleAuthRetry(cfg) { token ->
+            val request = Request.Builder()
+                .url(url)
+                .withSupabaseHeaders(cfg.publishableKey, token)
+                .post(bodyJson.toJsonBody())
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw mapHttpError(response.code, body)
+                }
+                body
             }
-            body
         }
     }
 
@@ -65,23 +65,23 @@ class SupabaseRpcClient(
     ) = withContext(Dispatchers.IO) {
         val cfg = sessionManager.validConfig
             ?: throw SupabaseApiException(0, "Supabase is not configured.")
-        val token = sessionManager.getValidAccessToken()
         val cleanKey = sanitizeStorageKey(storageKey)
         val url = SupabaseHttpFactory.resolveEndpoint(
             cfg.baseUrl,
             "storage/v1/object/$bucket/$cleanKey"
         )
-        val request = Request.Builder()
-            .url(url)
-            .withSupabaseHeaders(cfg.publishableKey, token)
-            .header("x-upsert", upsert.toString())
-            .post(bytes.toRequestBody(contentType.toMediaType()))
-            .build()
-
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                val body = response.body?.string().orEmpty()
-                throw mapHttpError(response.code, body)
+        executeWithSingleAuthRetry(cfg) { token ->
+            val request = Request.Builder()
+                .url(url)
+                .withSupabaseHeaders(cfg.publishableKey, token)
+                .header("x-upsert", upsert.toString())
+                .post(bytes.toRequestBody(contentType.toMediaType()))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val body = response.body?.string().orEmpty()
+                    throw mapHttpError(response.code, body)
+                }
             }
         }
     }
@@ -92,22 +92,22 @@ class SupabaseRpcClient(
     ) = withContext(Dispatchers.IO) {
         val cfg = sessionManager.validConfig
             ?: throw SupabaseApiException(0, "Supabase is not configured.")
-        val token = sessionManager.getValidAccessToken()
         val cleanKey = sanitizeStorageKey(storageKey)
         val url = SupabaseHttpFactory.resolveEndpoint(
             cfg.baseUrl,
             "storage/v1/object/$bucket/$cleanKey"
         )
-        val request = Request.Builder()
-            .url(url)
-            .withSupabaseHeaders(cfg.publishableKey, token)
-            .delete()
-            .build()
-
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful && response.code != 404) {
-                val body = response.body?.string().orEmpty()
-                throw mapHttpError(response.code, body)
+        executeWithSingleAuthRetry(cfg) { token ->
+            val request = Request.Builder()
+                .url(url)
+                .withSupabaseHeaders(cfg.publishableKey, token)
+                .delete()
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful && response.code != 404) {
+                    val body = response.body?.string().orEmpty()
+                    throw mapHttpError(response.code, body)
+                }
             }
         }
     }
@@ -118,7 +118,6 @@ class SupabaseRpcClient(
     ): List<String> = withContext(Dispatchers.IO) {
         val cfg = sessionManager.validConfig
             ?: throw SupabaseApiException(0, "Supabase is not configured.")
-        val token = sessionManager.getValidAccessToken()
         val result = ArrayList<String>()
         val queue = ArrayDeque<String>()
         queue.add(prefix.trim('/'))
@@ -136,17 +135,19 @@ class SupabaseRpcClient(
                     addProperty("prefix", currentPrefix)
                     addProperty("limit", limit)
                     addProperty("offset", offset)
-                }
-                val request = Request.Builder()
-                    .url(url)
-                    .withSupabaseHeaders(cfg.publishableKey, token)
-                    .post(bodyJson.toString().toJsonBody())
-                    .build()
+                }.toString()
 
-                val items = httpClient.newCall(request).execute().use { response ->
-                    val raw = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) throw mapHttpError(response.code, raw)
-                    gson.fromJson(raw, com.google.gson.JsonArray::class.java)
+                val items = executeWithSingleAuthRetry(cfg) { token ->
+                    val request = Request.Builder()
+                        .url(url)
+                        .withSupabaseHeaders(cfg.publishableKey, token)
+                        .post(bodyJson.toJsonBody())
+                        .build()
+                    httpClient.newCall(request).execute().use { response ->
+                        val raw = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw mapHttpError(response.code, raw)
+                        gson.fromJson(raw, com.google.gson.JsonArray::class.java)
+                    }
                 }
                 if (items == null || items.size() == 0) break
 
@@ -168,6 +169,24 @@ class SupabaseRpcClient(
         result
     }
 
+    private suspend fun <T> executeWithSingleAuthRetry(
+        @Suppress("UNUSED_PARAMETER") cfg: SupabaseConfig.ValidationResult.Valid,
+        block: (token: String) -> T
+    ): T {
+        val initialToken = sessionManager.getValidAccessToken()
+        return try {
+            block(initialToken)
+        } catch (_: HttpUnauthorizedSignal) {
+            val refreshedToken = sessionManager.refreshAfterUnauthorized(initialToken)
+            try {
+                block(refreshedToken)
+            } catch (_: HttpUnauthorizedSignal) {
+                sessionManager.clearSessionLocally()
+                throw SupabaseAuthExpiredException()
+            }
+        }
+    }
+
     private fun sanitizeStorageKey(raw: String): String {
         val cleaned = raw.trim().trimStart('/')
         require(cleaned.isNotEmpty() && !cleaned.contains("..") && !cleaned.contains("\\")) {
@@ -178,8 +197,7 @@ class SupabaseRpcClient(
 
     private fun mapHttpError(statusCode: Int, rawBody: String): RuntimeException {
         if (statusCode == 401) {
-            sessionManager.clearSessionLocally()
-            return SupabaseAuthExpiredException()
+            return HttpUnauthorizedSignal()
         }
         val parsed = runCatching { gson.fromJson(rawBody, JsonObject::class.java) }.getOrNull()
         val code = parsed?.get("code")?.takeIf { !it.isJsonNull }?.asString
@@ -191,9 +209,10 @@ class SupabaseRpcClient(
             return SupabaseAccessDeniedException(msg)
         }
         if (code == "28000") {
-            sessionManager.clearSessionLocally()
-            return SupabaseAuthExpiredException(msg)
+            return HttpUnauthorizedSignal()
         }
         return SupabaseApiException(statusCode = statusCode, message = msg, errorCode = code)
     }
+
+    private class HttpUnauthorizedSignal : RuntimeException()
 }
