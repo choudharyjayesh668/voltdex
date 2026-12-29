@@ -579,34 +579,30 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleException(error: Throwable) {
-        when (error) {
-            is SupabaseAuthExpiredException -> {
-                sessionManager.clearSessionLocally()
-                _uiState.update {
-                    it.copy(isLoading = false, isWorking = false, progressMessage = null, errorMessage = error.message)
-                }
-            }
-            is SupabaseAccessDeniedException -> {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        isWorking = false,
-                        progressMessage = null,
-                        accessRevoked = true,
-                        errorMessage = error.message ?: "Owner access was revoked."
-                    )
-                }
-            }
-            else -> {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        isWorking = false,
-                        progressMessage = null,
-                        errorMessage = error.message ?: "Operation failed. Please try again."
-                    )
-                }
-            }
-        }
+        // Session invalidation is owned strictly by the generation-aware SupabaseSessionManager
+        // so delayed errors from a previous account can never clear a newly signed-in user.
+        _uiState.update { reduceAdminError(it, error) }
     }
+}
+
+internal fun reduceAdminError(current: AdminUiState, error: Throwable): AdminUiState = when (error) {
+    is SupabaseAuthExpiredException -> current.copy(
+        isLoading = false,
+        isWorking = false,
+        progressMessage = null,
+        errorMessage = error.message
+    )
+    is SupabaseAccessDeniedException -> current.copy(
+        isLoading = false,
+        isWorking = false,
+        progressMessage = null,
+        accessRevoked = true,
+        errorMessage = error.message ?: "Owner access was revoked."
+    )
+    else -> current.copy(
+        isLoading = false,
+        isWorking = false,
+        progressMessage = null,
+        errorMessage = error.message ?: "Operation failed. Please try again."
+    )
 }

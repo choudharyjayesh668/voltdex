@@ -14,6 +14,8 @@ import com.jayesh.voltdex.data.supabase.SupabaseRpcClient
 import com.jayesh.voltdex.data.supabase.SupabaseSessionManager
 import com.jayesh.voltdex.data.supabase.SupabaseSessionStore
 import com.jayesh.voltdex.data.supabase.SupabaseTransientAuthException
+import com.jayesh.voltdex.viewmodel.AdminUiState
+import com.jayesh.voltdex.viewmodel.reduceAdminError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -1093,6 +1095,92 @@ class PersistentAuthTest {
             assertTrue(manager.isSignedIn)
             assertEquals("user-b", manager.currentUserId)
             assertEquals("ref_b", store.saved?.refreshToken)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun oldAdminResponseCannotSignOutNewUser() = runTest {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        try {
+            val store = InMemorySessionStore()
+            val url = "http://127.0.0.1:${server.port}/"
+            val adminRpcArrived = CountDownLatch(1)
+            val allowAdminRpcToReturn = CountDownLatch(1)
+
+            val gateInterceptor = Interceptor { chain ->
+                val req = chain.request()
+                val res = chain.proceed(req)
+                if (req.url.encodedPath.endsWith("/rpc/admin_list_companies")) {
+                    adminRpcArrived.countDown()
+                    check(allowAdminRpcToReturn.await(5, TimeUnit.SECONDS))
+                }
+                res
+            }
+
+            val manager = SupabaseSessionManager(
+                rawUrl = url,
+                rawPublishableKey = "sb_publishable_test",
+                allowLocalHttp = true,
+                authClient = SupabaseAuthClient(httpClient = fastClient(), clockSec = { 1000L }),
+                clockSec = { 1000L },
+                sessionStore = store
+            )
+            val rpc = SupabaseRpcClient(manager, httpClient = fastClient(gateInterceptor))
+
+            // 1. Admin A signs in
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"access_token":"tok_admin_a","refresh_token":"ref_admin_a","expires_in":3600,"user":{"id":"admin-a","email":"admin@example.invalid"}}"""
+                )
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("true"))
+            assertTrue(manager.signIn("admin@example.invalid", "AdminPass1!") is AuthResult.Authenticated)
+            assertTrue(manager.isOwner)
+
+            // 2. Admin A starts an admin RPC that will return HTTP 401
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"message":"JWT expired"}"""))
+            val adminCallJob = async(Dispatchers.IO) {
+                runCatching { rpc.callRpcJson("admin_list_companies", JsonObject()) }
+            }
+            assertTrue(withContext(Dispatchers.IO) { adminRpcArrived.await(5, TimeUnit.SECONDS) })
+
+            // 3. Switch accounts: sign out Admin A and sign in User B
+            manager.clearSessionLocally()
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"access_token":"tok_user_b","refresh_token":"ref_user_b","expires_in":3600,"user":{"id":"user-b","email":"b@example.invalid"}}"""
+                )
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("false"))
+            assertTrue(manager.signIn("b@example.invalid", "UserPass1!") is AuthResult.Authenticated)
+            assertEquals("user-b", manager.currentUserId)
+            assertFalse(manager.isOwner)
+
+            // 4. Release Admin A's delayed 401 and pass it through AdminViewModel's error handler
+            allowAdminRpcToReturn.countDown()
+            val error = adminCallJob.await().exceptionOrNull()
+            assertTrue(error is SupabaseAuthExpiredException)
+
+            val updatedAdminState = reduceAdminError(
+                AdminUiState(isLoading = true, isWorking = true, progressMessage = "Loading companies..."),
+                error!!
+            )
+            assertFalse(updatedAdminState.isLoading)
+            assertFalse(updatedAdminState.isWorking)
+            assertNull(updatedAdminState.progressMessage)
+            assertEquals(error.message, updatedAdminState.errorMessage)
+            assertFalse(updatedAdminState.accessRevoked)
+
+            // 5. User B's session and persisted token must remain completely intact
+            assertTrue("Stale admin error must NOT sign out User B", manager.isSignedIn)
+            assertTrue(manager.authState.value is AuthState.SignedIn)
+            assertEquals("user-b", manager.currentUserId)
+            assertEquals("ref_user_b", store.saved?.refreshToken)
+            assertEquals("tok_user_b", store.saved?.accessToken)
+            assertFalse(manager.isOwner)
         } finally {
             server.shutdown()
         }
