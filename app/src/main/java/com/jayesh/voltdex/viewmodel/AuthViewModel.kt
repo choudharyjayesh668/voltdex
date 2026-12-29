@@ -90,6 +90,14 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(initialState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
+    init {
+        if (sessionManager.isSignedIn) {
+            viewModelScope.launch {
+                sessionManager.restoreSessionIfNeeded()
+            }
+        }
+    }
+
     private fun initialState(): AuthUiState = when (val cfg = sessionManager.configValidation) {
         is SupabaseConfig.ValidationResult.NotConfigured ->
             AuthUiState(errorMessage = cfg.reason, isNotConfigured = true)

@@ -27,16 +27,17 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Coordinates automatic catalogue sync triggers STRICTLY when an in-memory authenticated
- * session is active. Never wakes the app into an authenticated session from a worker,
- * notification, or reconnect event while signed out.
+ * Coordinates automatic catalogue sync triggers when an authenticated session is active
+ * (including sessions restored from Android Keystore backed storage).
+ * Never wakes the app into an authenticated session while signed out.
  */
 class CatalogueSyncScheduler(
     context: Context,
     private val syncEngine: CatalogueSyncEngine,
     private val firebaseSyncManager: FirebaseSyncManager? = null,
     private val isAuthenticatedProvider: () -> Boolean = { false },
-    hintStore: PendingSyncHintStore = SharedPrefsPendingSyncHintStore(context)
+    hintStore: PendingSyncHintStore = SharedPrefsPendingSyncHintStore(context),
+    private val onBeforeSync: (suspend () -> Boolean)? = null
 ) : CatalogueSyncTrigger {
 
     private val appContext = context.applicationContext
@@ -70,6 +71,15 @@ class CatalogueSyncScheduler(
         registerLifecycleObserver()
         registerNetworkCallback()
         firebaseSyncManager?.ensureSubscribedAsync()
+        if (isAuthenticatedProvider()) {
+            schedulePeriodicSync()
+            activeSyncJob?.cancel()
+            activeSyncJob = scope.launch {
+                syncEngine.hydrateStateFromDb()
+                lastForegroundTriggerMs = System.currentTimeMillis()
+                runTrackedSync(isManualTrigger = false)
+            }
+        }
     }
 
     /**
@@ -148,6 +158,8 @@ class CatalogueSyncScheduler(
 
     private suspend fun runTrackedSync(isManualTrigger: Boolean) {
         if (!isAuthenticatedProvider()) return
+        if (onBeforeSync != null && !onBeforeSync.invoke()) return
+        if (!isAuthenticatedProvider()) return
         val snapshot = hintCoordinator.captureSnapshot()
         val result = syncEngine.sync(isManualTrigger = isManualTrigger)
         hintCoordinator.onExternalSyncResult(snapshot, result)
@@ -189,7 +201,15 @@ class CatalogueSyncScheduler(
                 override fun onAvailable(network: Network) {
                     if (!isAuthenticatedProvider()) return
                     FailedImageTracker.clear()
-                    if (syncEngine.needsReconnectSync || hintCoordinator.hasPendingWork()) {
+                    if (onBeforeSync != null) {
+                        scope.launch {
+                            if (onBeforeSync.invoke() &&
+                                (syncEngine.needsReconnectSync || hintCoordinator.hasPendingWork())
+                            ) {
+                                enqueueOneTimeSync()
+                            }
+                        }
+                    } else if (syncEngine.needsReconnectSync || hintCoordinator.hasPendingWork()) {
                         enqueueOneTimeSync()
                     }
                     if (firebaseSyncManager?.status == FirebaseSyncStatus.READY_PENDING_SUBSCRIPTION ||

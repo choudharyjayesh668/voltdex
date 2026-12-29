@@ -1,10 +1,13 @@
 package com.jayesh.voltdex.data.supabase
 
 import com.google.gson.annotations.SerializedName
+import java.io.IOException
 
 /**
- * In-memory authenticated session. NEVER persisted to disk, DataStore, SharedPreferences,
- * SavedStateHandle, Room, or backups.
+ * Authenticated session held in memory while the app is running.
+ * Only non-password session material (refresh token, access token, user metadata,
+ * expiry, and normalized backend origin) is persisted via Android Keystore encryption.
+ * Admin privilege (`isOwner`) is NEVER trusted from disk and is always verified server-side.
  */
 data class SupabaseSession(
     val accessToken: String,
@@ -14,6 +17,13 @@ data class SupabaseSession(
     val expiresAtEpochSec: Long,
     val isOwner: Boolean
 )
+
+sealed interface OwnerCheckResult {
+    data object Owner : OwnerCheckResult
+    data object NotOwner : OwnerCheckResult
+    data object Unauthorized : OwnerCheckResult
+    data object TransientFailure : OwnerCheckResult
+}
 
 sealed interface AuthState {
     data object SignedOut : AuthState
@@ -27,12 +37,16 @@ sealed interface AuthState {
 }
 
 sealed interface AuthResult {
-    data class Authenticated(val session: SupabaseSession) : AuthResult
+    data class Authenticated(
+        val session: SupabaseSession,
+        val ownerVerified: Boolean = true
+    ) : AuthResult
     data class ConfirmationRequired(val message: String) : AuthResult
     data class Error(
         val message: String,
         val isOffline: Boolean = false,
-        val isNotConfigured: Boolean = false
+        val isNotConfigured: Boolean = false,
+        val isTransient: Boolean = isOffline
     ) : AuthResult
 }
 
@@ -71,6 +85,15 @@ data class SupabaseErrorDto(
 
 class SupabaseAuthExpiredException(message: String = "Session expired. Please sign in again.") :
     RuntimeException(message)
+
+/**
+ * Raised when refreshing an authenticated session fails due to temporary network loss,
+ * timeouts, rate limits, or server 5xx outages. Callers must NOT log the user out.
+ */
+class SupabaseTransientAuthException(
+    message: String = "Unable to refresh session right now. Staying signed in offline.",
+    val isOffline: Boolean = true
+) : IOException(message)
 
 class SupabaseAccessDeniedException(message: String = "Owner access required.") :
     RuntimeException(message)

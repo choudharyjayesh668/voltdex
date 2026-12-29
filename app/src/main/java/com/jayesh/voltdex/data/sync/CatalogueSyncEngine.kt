@@ -14,6 +14,7 @@ import com.jayesh.voltdex.data.remote.VoltDexCatalogueApi
 import com.jayesh.voltdex.data.remote.dto.CatalogueVersionResponseDto
 import com.jayesh.voltdex.data.supabase.SupabaseAuthExpiredException
 import com.jayesh.voltdex.data.supabase.SupabaseCatalogueDataSource
+import com.jayesh.voltdex.data.supabase.SupabaseTransientAuthException
 import com.jayesh.voltdex.utils.FailedImageTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1402,7 +1403,8 @@ class CatalogueSyncEngine(
         error is UnknownHostException ||
             error is ConnectException ||
             error is NoRouteToHostException ||
-            error is SocketTimeoutException
+            error is SocketTimeoutException ||
+            (error is SupabaseTransientAuthException && error.isOffline)
 
     private fun isTransientException(error: Throwable): Boolean = when (error) {
         is IOException -> true
