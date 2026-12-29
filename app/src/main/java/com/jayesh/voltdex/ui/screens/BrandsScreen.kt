@@ -99,10 +99,12 @@ fun BrandsScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    item(key = "demo_notice") {
-                        DemoDataBadge(
-                            text = "Demo Data • ${uiState.companies.size} brands available"
-                        )
+                    if (uiState.companies.isNotEmpty() && !uiState.isRealCatalogue && !uiState.syncState.isSyncing) {
+                        item(key = "demo_notice") {
+                            DemoDataBadge(
+                                text = "Demo Data • ${uiState.companies.size} brands available"
+                            )
+                        }
                     }
                     items(
                         items = uiState.companies,

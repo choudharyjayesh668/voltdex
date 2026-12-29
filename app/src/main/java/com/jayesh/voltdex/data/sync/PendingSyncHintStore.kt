@@ -3,6 +3,7 @@ package com.jayesh.voltdex.data.sync
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 
 /**
  * Persisted snapshot of pending remote catalogue update hints so rapid pushes coalesce
@@ -40,8 +41,8 @@ class SharedPrefsPendingSyncHintStore(context: Context) : PendingSyncHintStore {
 
     @SuppressLint("ApplySharedPref")
     override fun write(hint: PendingSyncHint) {
-        // Use commit() so hints persisted inside short-lived FCM callbacks survive process exit.
-        prefs.edit().apply {
+        // Use commit = true so hints persisted inside short-lived FCM callbacks survive process exit.
+        prefs.edit(commit = true) {
             if (hint.versionHint != null && hint.versionHint >= 0L) {
                 putBoolean(KEY_HAS_VERSION_HINT, true)
                 putLong(KEY_VERSION_HINT, hint.versionHint)
@@ -52,7 +53,7 @@ class SharedPrefsPendingSyncHintStore(context: Context) : PendingSyncHintStore {
             putBoolean(KEY_FORCE_SYNC, hint.forceSync)
             putLong(KEY_FORCE_GENERATION, hint.forceGeneration)
             putInt(KEY_FUTURE_HINT_ATTEMPTS, hint.futureHintAttempts)
-        }.commit()
+        }
     }
 
     companion object {
@@ -249,6 +250,10 @@ class SyncHintCoordinator(
                         } else {
                             CoalescedWorkerOutcome.FAILURE
                         }
+                    }
+                    is SyncResult.NotAuthenticated -> {
+                        // Keep pending hints durable until the user signs in again.
+                        return CoalescedWorkerOutcome.SUCCESS
                     }
                     is SyncResult.NotConfigured -> {
                         synchronized(lock) {

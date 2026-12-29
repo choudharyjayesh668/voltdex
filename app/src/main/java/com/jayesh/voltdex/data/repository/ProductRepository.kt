@@ -25,7 +25,8 @@ import kotlinx.coroutines.withContext
 import kotlin.system.measureTimeMillis
 
 class ProductRepository(
-    private val database: VoltDexDatabase
+    private val database: VoltDexDatabase,
+    private val allowDemoSeeding: Boolean = true
 ) {
     private val companyDao = database.companyDao()
     private val productDao = database.productDao()
@@ -43,6 +44,9 @@ class ProductRepository(
      * been activated. Once a real catalogue activates, demo data is NEVER reseeded.
      */
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
+        if (!allowDemoSeeding) {
+            return@withContext
+        }
         if (syncDao.getMetadata()?.realCatalogueActivated == true) {
             return@withContext
         }

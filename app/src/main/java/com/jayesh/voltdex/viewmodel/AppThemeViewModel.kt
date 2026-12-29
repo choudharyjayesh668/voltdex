@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.stateIn
 class AppThemeViewModel(application: Application) : AndroidViewModel(application) {
     private val container = VoltDexAppContainer.getInstance(application)
 
-    val themeMode: StateFlow<ThemeMode> = container.userPreferencesRepository.themeMode
+    val themeMode: StateFlow<ThemeMode> = container.deviceThemeRepository.themeMode
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),

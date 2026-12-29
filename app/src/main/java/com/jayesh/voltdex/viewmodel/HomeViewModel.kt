@@ -22,7 +22,8 @@ data class HomeUiState(
     val recentSearches: List<String> = emptyList(),
     val syncState: SyncUiState = SyncUiState(),
     val isRealCatalogue: Boolean = false,
-    val hasDemoPrices: Boolean = true,
+    val hasLocalProducts: Boolean = false,
+    val hasDemoPrices: Boolean = false,
     val errorMessage: String? = null
 )
 
@@ -89,17 +90,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val categories = productRepository.getCategories()
         val info = productRepository.getCatalogueInfo()
         val sample = productRepository.search("", limit = 1).products
-        val hasDemoPrices = if (!info.isRealCatalogue) {
-            true
-        } else {
-            sample.any { it.priceType.contains("DEMO", ignoreCase = true) }
-        }
+        val hasLocalProducts = sample.isNotEmpty()
+        val hasDemoPrices = hasLocalProducts && sample.any { it.priceType.contains("DEMO", ignoreCase = true) }
         _uiState.update {
             it.copy(
                 isLoading = false,
                 companies = companies,
                 categories = categories,
                 isRealCatalogue = info.isRealCatalogue,
+                hasLocalProducts = hasLocalProducts,
                 hasDemoPrices = hasDemoPrices,
                 errorMessage = null
             )

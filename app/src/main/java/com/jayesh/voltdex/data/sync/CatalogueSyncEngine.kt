@@ -12,6 +12,8 @@ import com.jayesh.voltdex.data.local.VoltDexDatabase
 import com.jayesh.voltdex.data.remote.BackendUrlConfig
 import com.jayesh.voltdex.data.remote.VoltDexCatalogueApi
 import com.jayesh.voltdex.data.remote.dto.CatalogueVersionResponseDto
+import com.jayesh.voltdex.data.supabase.SupabaseAuthExpiredException
+import com.jayesh.voltdex.data.supabase.SupabaseCatalogueDataSource
 import com.jayesh.voltdex.utils.FailedImageTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +42,9 @@ class CatalogueSyncEngine(
     private val pageSize: Int = VoltDexCatalogueApi.MAX_PAGE_SIZE,
     private val maxSnapshotRetries: Int = MAX_SNAPSHOT_RETRIES,
     private val maxRequestRetries: Int = MAX_REQUEST_RETRIES,
-    private val onCatalogueChanged: (() -> Unit)? = null
+    private val onCatalogueChanged: (() -> Unit)? = null,
+    private val supabaseDataSourceProvider: (() -> SupabaseCatalogueDataSource?)? = null,
+    private val isAuthenticatedProvider: () -> Boolean = { true }
 ) {
     private val companyDao = database.companyDao()
     private val productDao = database.productDao()
@@ -72,6 +76,11 @@ class CatalogueSyncEngine(
         forceFullResync: Boolean = false,
         isManualTrigger: Boolean = false
     ): SyncResult = withContext(Dispatchers.IO) {
+        if (!isAuthenticatedProvider()) {
+            _syncState.update { it.copy(phase = SyncPhase.Idle) }
+            return@withContext SyncResult.NotAuthenticated
+        }
+
         val urlValidation = BackendUrlConfig.validate(configuredBackendUrl, allowLocalHttp)
         val normalizedBaseUrl = when (urlValidation) {
             is BackendUrlConfig.ValidationResult.Valid -> urlValidation.baseUrl.toString()
@@ -85,7 +94,9 @@ class CatalogueSyncEngine(
             }
         }
 
-        val api = apiProvider() ?: run {
+        val supabaseSource = supabaseDataSourceProvider?.invoke()
+        val api = if (supabaseSource == null) apiProvider() else null
+        if (supabaseSource == null && api == null) {
             _syncState.update { it.copy(phase = SyncPhase.NotConfigured) }
             return@withContext SyncResult.NotConfigured
         }
@@ -111,7 +122,9 @@ class CatalogueSyncEngine(
                 )
             }
 
-            val remoteVersion = executeWithRetry("fetchVersion") { api.getCatalogueVersion() }
+            val remoteVersion = executeWithRetry("fetchVersion") {
+                if (supabaseSource != null) supabaseSource.getCatalogueVersion() else api!!.getCatalogueVersion()
+            }
             val targetVersion = remoteVersion.version
                 ?: throw InvalidApiResponseException("Catalogue version response missing version")
             if (targetVersion < 0L) {
@@ -129,12 +142,27 @@ class CatalogueSyncEngine(
                     remoteVersion.publishedAt != null &&
                     existingMeta.lastPublishedAt != remoteVersion.publishedAt)
 
-            val result = if (mustDoFullResync) {
-                runFullSync(api, normalizedBaseUrl, remoteVersion, isInitial = existingMeta?.realCatalogueActivated != true)
-            } else if (targetVersion == existingMeta!!.catalogueVersion) {
-                runUpToDateCompanyCheck(api, normalizedBaseUrl, existingMeta, remoteVersion)
+            val result = if (supabaseSource != null) {
+                if (mustDoFullResync) {
+                    runSupabaseFullSync(
+                        source = supabaseSource,
+                        normalizedBaseUrl = normalizedBaseUrl,
+                        initialVersionInfo = remoteVersion,
+                        isInitial = existingMeta?.realCatalogueActivated != true
+                    )
+                } else if (targetVersion == existingMeta!!.catalogueVersion) {
+                    runSupabaseUpToDateCompanyCheck(supabaseSource, normalizedBaseUrl, existingMeta, remoteVersion)
+                } else {
+                    runSupabaseIncrementalSync(supabaseSource, normalizedBaseUrl, existingMeta, remoteVersion)
+                }
             } else {
-                runIncrementalSync(api, normalizedBaseUrl, existingMeta, remoteVersion)
+                if (mustDoFullResync) {
+                    runFullSync(api!!, normalizedBaseUrl, remoteVersion, isInitial = existingMeta?.realCatalogueActivated != true)
+                } else if (targetVersion == existingMeta!!.catalogueVersion) {
+                    runUpToDateCompanyCheck(api!!, normalizedBaseUrl, existingMeta, remoteVersion)
+                } else {
+                    runIncrementalSync(api!!, normalizedBaseUrl, existingMeta, remoteVersion)
+                }
             }
 
             if (result is SyncResult.InitialSyncComplete || result is SyncResult.IncrementalSyncComplete) {
@@ -142,6 +170,12 @@ class CatalogueSyncEngine(
                 onCatalogueChanged?.invoke()
             }
             result
+        } catch (e: SupabaseAuthExpiredException) {
+            withContext(NonCancellable) {
+                runCatching { clearStagingTables() }
+            }
+            _syncState.update { it.copy(phase = SyncPhase.Idle) }
+            SyncResult.NotAuthenticated
         } catch (e: CancellationException) {
             // Clear staging tables non-cancellably and reset UI out of loading phase on cancellation.
             withContext(NonCancellable) {
@@ -174,6 +208,293 @@ class CatalogueSyncEngine(
             }
             syncMutex.unlock()
         }
+    }
+
+    private suspend fun runSupabaseFullSync(
+        source: SupabaseCatalogueDataSource,
+        normalizedBaseUrl: String,
+        initialVersionInfo: CatalogueVersionResponseDto,
+        isInitial: Boolean
+    ): SyncResult {
+        var versionBefore = initialVersionInfo
+        val resolvedPageSize = pageSize.coerceIn(1, VoltDexCatalogueApi.MAX_PAGE_SIZE)
+
+        repeat(maxSnapshotRetries) { attempt ->
+            val targetVersion = versionBefore.version
+                ?: throw InvalidApiResponseException("Catalogue version response missing version")
+
+            val stagedCompanies = source.getActiveCompanies()
+            val activeCompanyIds = stagedCompanies.filter { it.active }.map { it.remoteId }.toHashSet()
+            clearStagingTables()
+            stageCompaniesStrict(stagedCompanies)
+
+            var downloadedCount = 0
+            var expectedTotal = 0L
+            if (targetVersion > 0L) {
+                expectedTotal = source.getProductsCount()
+                _syncState.update {
+                    it.copy(
+                        phase = SyncPhase.Downloading(
+                            isInitial = isInitial,
+                            downloadedCount = 0,
+                            totalCount = expectedTotal.toInt()
+                        )
+                    )
+                }
+
+                var afterId: String? = null
+                while (true) {
+                    val batch = executeWithRetry("supabaseProducts") {
+                        source.getProductsPage(afterId = afterId, limit = resolvedPageSize)
+                    }
+                    if (batch.isEmpty()) break
+
+                    for (item in batch) {
+                        if (item.companyRemoteId !in activeCompanyIds) {
+                            throw InvalidApiResponseException(
+                                "Active variant references unknown or inactive company: ${item.companyRemoteId}"
+                            )
+                        }
+                    }
+                    val unique = stageProductsRejectingDuplicates(batch, attempt)
+                    if (!unique) {
+                        clearStagingTables()
+                        versionBefore = executeWithRetry("recheckVersion") { source.getCatalogueVersion() }
+                        return@repeat
+                    }
+                    downloadedCount += batch.size
+                    afterId = batch.last().remoteId
+                    _syncState.update {
+                        it.copy(
+                            phase = SyncPhase.Downloading(
+                                isInitial = isInitial,
+                                downloadedCount = downloadedCount,
+                                totalCount = expectedTotal.toInt()
+                            )
+                        )
+                    }
+                    if (batch.size < resolvedPageSize) break
+                }
+            }
+
+            val stagedCount = syncDao.countStagingProducts()
+            val versionAfter = executeWithRetry("verifyVersion") { source.getCatalogueVersion() }
+            if (versionAfter.version != targetVersion || versionAfter.publishedAt != versionBefore.publishedAt) {
+                clearStagingTables()
+                if (attempt < maxSnapshotRetries - 1) {
+                    versionBefore = versionAfter
+                    return@repeat
+                }
+                throw SnapshotChangedException("Catalogue updated during download")
+            }
+            if (targetVersion > 0L && stagedCount.toLong() != expectedTotal) {
+                clearStagingTables()
+                if (attempt < maxSnapshotRetries - 1) {
+                    versionBefore = versionAfter
+                    return@repeat
+                }
+                throw SnapshotChangedException("Incomplete product snapshot ($stagedCount/$expectedTotal)")
+            }
+
+            _syncState.update { it.copy(phase = SyncPhase.Activating) }
+            val now = clockMs()
+            activateStagedCatalogueAtomically(
+                isFullSnapshot = true,
+                targetVersion = targetVersion,
+                publishedAt = versionAfter.publishedAt,
+                changeSummary = versionAfter.changeSummary,
+                backendUrl = normalizedBaseUrl,
+                nowMs = now,
+                stagedCompanies = stagedCompanies
+            )
+            lastAttemptFailedOffline = false
+            _syncState.update {
+                it.copy(
+                    phase = SyncPhase.UpToDate,
+                    catalogueVersion = targetVersion,
+                    lastPublishedAt = versionAfter.publishedAt,
+                    lastSyncTimestampMs = now,
+                    isRealCatalogue = true,
+                    lastErrorMessage = null
+                )
+            }
+            return SyncResult.InitialSyncComplete(version = targetVersion, productCount = stagedCount)
+        }
+        throw SnapshotChangedException("Catalogue kept changing during download; retry later")
+    }
+
+    private suspend fun runSupabaseIncrementalSync(
+        source: SupabaseCatalogueDataSource,
+        normalizedBaseUrl: String,
+        existingMeta: SyncMetadataEntity,
+        initialVersionInfo: CatalogueVersionResponseDto
+    ): SyncResult {
+        val sinceVersion = existingMeta.catalogueVersion
+        var versionBefore = initialVersionInfo
+        val resolvedPageSize = pageSize.coerceIn(1, VoltDexCatalogueApi.MAX_PAGE_SIZE)
+
+        repeat(maxSnapshotRetries) { attempt ->
+            val targetVersion = versionBefore.version
+                ?: throw InvalidApiResponseException("Catalogue version response missing version")
+            if (targetVersion < sinceVersion) {
+                return runSupabaseFullSync(source, normalizedBaseUrl, versionBefore, isInitial = false)
+            }
+
+            clearStagingTables()
+            val stagedCompanies = source.getActiveCompanies()
+            val activeCompanyIds = stagedCompanies.filter { it.active }.map { it.remoteId }.toHashSet()
+            stageCompaniesStrict(stagedCompanies)
+
+            val expectedTotal = executeWithRetry("supabaseChangesCount") {
+                source.getProductChangesCount(sinceVersion, targetVersion)
+            }
+            var afterVersion: Long? = null
+            var afterId: String? = null
+            var processed = 0
+            _syncState.update {
+                it.copy(
+                    phase = SyncPhase.Downloading(
+                        isInitial = false,
+                        downloadedCount = 0,
+                        totalCount = expectedTotal.toInt()
+                    )
+                )
+            }
+
+            while (true) {
+                val batch = executeWithRetry("supabaseChanges") {
+                    source.getProductChangesPage(
+                        sinceVersion = sinceVersion,
+                        upToVersion = targetVersion,
+                        afterVersion = afterVersion,
+                        afterId = afterId,
+                        limit = resolvedPageSize
+                    )
+                }
+                if (batch.isEmpty()) break
+                for (item in batch) {
+                    if (item.active && item.companyRemoteId !in activeCompanyIds) {
+                        throw InvalidApiResponseException("UPSERT change references inactive company: ${item.companyRemoteId}")
+                    }
+                }
+                val unique = stageProductsRejectingDuplicates(batch, attempt)
+                if (!unique) {
+                    clearStagingTables()
+                    versionBefore = executeWithRetry("recheckVersion") { source.getCatalogueVersion() }
+                    return@repeat
+                }
+                processed += batch.size
+                val last = batch.last()
+                afterVersion = last.catalogueVersion
+                afterId = last.remoteId
+                _syncState.update {
+                    it.copy(
+                        phase = SyncPhase.Downloading(
+                            isInitial = false,
+                            downloadedCount = processed,
+                            totalCount = expectedTotal.toInt()
+                        )
+                    )
+                }
+                if (batch.size < resolvedPageSize) break
+            }
+
+            val uniqueStaged = syncDao.countStagingProducts()
+            val versionAfter = executeWithRetry("verifyVersion") { source.getCatalogueVersion() }
+            if (versionAfter.version != targetVersion || versionAfter.publishedAt != versionBefore.publishedAt) {
+                clearStagingTables()
+                if (attempt < maxSnapshotRetries - 1) {
+                    versionBefore = versionAfter
+                    return@repeat
+                }
+                throw SnapshotChangedException("Catalogue changed during incremental sync")
+            }
+            if (uniqueStaged.toLong() != expectedTotal) {
+                clearStagingTables()
+                if (attempt < maxSnapshotRetries - 1) {
+                    versionBefore = versionAfter
+                    return@repeat
+                }
+                throw SnapshotChangedException("Incomplete incremental change stream ($uniqueStaged/$expectedTotal)")
+            }
+
+            _syncState.update { it.copy(phase = SyncPhase.Activating) }
+            val now = clockMs()
+            val applied = activateStagedCatalogueAtomically(
+                isFullSnapshot = false,
+                targetVersion = targetVersion,
+                publishedAt = versionAfter.publishedAt,
+                changeSummary = versionAfter.changeSummary,
+                backendUrl = normalizedBaseUrl,
+                nowMs = now,
+                stagedCompanies = stagedCompanies
+            )
+            lastAttemptFailedOffline = false
+            _syncState.update {
+                it.copy(
+                    phase = SyncPhase.UpToDate,
+                    catalogueVersion = targetVersion,
+                    lastPublishedAt = versionAfter.publishedAt,
+                    lastSyncTimestampMs = now,
+                    isRealCatalogue = true,
+                    lastErrorMessage = null
+                )
+            }
+            return SyncResult.IncrementalSyncComplete(
+                fromVersion = sinceVersion,
+                toVersion = targetVersion,
+                appliedCount = applied
+            )
+        }
+        throw SnapshotChangedException("Catalogue kept changing during incremental sync; retry later")
+    }
+
+    private suspend fun runSupabaseUpToDateCompanyCheck(
+        source: SupabaseCatalogueDataSource,
+        normalizedBaseUrl: String,
+        existingMeta: SyncMetadataEntity,
+        initialRemoteVersion: CatalogueVersionResponseDto
+    ): SyncResult {
+        val targetVersion = initialRemoteVersion.version
+            ?: throw InvalidApiResponseException("Catalogue version response missing version")
+        val remoteCompanies = executeWithRetry("supabaseCompanies") { source.getActiveCompanies() }
+        val versionAfter = executeWithRetry("verifyVersionAfterCompanies") { source.getCatalogueVersion() }
+        val afterVersion = versionAfter.version
+            ?: throw InvalidApiResponseException("Catalogue version response missing version")
+        if (afterVersion != targetVersion || versionAfter.publishedAt != initialRemoteVersion.publishedAt) {
+            return if (afterVersion < existingMeta.catalogueVersion) {
+                runSupabaseFullSync(source, normalizedBaseUrl, versionAfter, isInitial = false)
+            } else {
+                runSupabaseIncrementalSync(source, normalizedBaseUrl, existingMeta, versionAfter)
+            }
+        }
+        val companiesChanged = applyCompaniesSnapshot(remoteCompanies)
+        val now = clockMs()
+        syncDao.upsertMetadata(
+            existingMeta.copy(
+                lastSyncTimestampMs = now,
+                lastPublishedAt = versionAfter.publishedAt ?: existingMeta.lastPublishedAt,
+                lastAttemptTimestampMs = now,
+                lastCompanySyncTimestampMs = now,
+                lastErrorMessage = null,
+                lastChangeSummary = versionAfter.changeSummary ?: existingMeta.lastChangeSummary
+            )
+        )
+        lastAttemptFailedOffline = false
+        _syncState.update {
+            it.copy(
+                phase = SyncPhase.UpToDate,
+                catalogueVersion = targetVersion,
+                lastPublishedAt = versionAfter.publishedAt ?: existingMeta.lastPublishedAt,
+                lastSyncTimestampMs = now,
+                isRealCatalogue = true,
+                lastErrorMessage = null
+            )
+        }
+        if (companiesChanged) {
+            onCatalogueChanged?.invoke()
+        }
+        return SyncResult.UpToDate(targetVersion)
     }
 
     private suspend fun runFullSync(

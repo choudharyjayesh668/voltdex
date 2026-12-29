@@ -1,4 +1,6 @@
 import groovy.json.JsonSlurper
+import java.net.URI
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -50,8 +52,16 @@ val localProps = Properties().apply {
     }
 }
 
-fun configuredUrl(propName: String, localKey: String, defaultValue: String): String {
+val hostedTestKeystoreProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun configuredSetting(propName: String, envName: String, localKey: String, defaultValue: String = ""): String {
     val raw = (project.findProperty(propName) as? String)
+        ?: System.getenv(envName)
         ?: localProps.getProperty(localKey)
         ?: defaultValue
     return raw.trim()
@@ -62,18 +72,69 @@ fun escapedBuildConfigString(value: String): String {
     return "\"$escaped\""
 }
 
-val debugBackendBaseUrl = configuredUrl(
-    propName = "voltdex.debugBackendUrl",
-    localKey = "voltdex.debugBackendUrl",
-    defaultValue = "http://10.0.2.2:8080/"
+fun isServiceRoleJwt(token: String): Boolean {
+    val parts = token.split('.')
+    if (parts.size != 3) return false
+    return try {
+        val payloadBytes = Base64.getUrlDecoder().decode(parts[1])
+        val payload = String(payloadBytes, Charsets.UTF_8)
+        Regex("\"role\"\\s*:\\s*\"service_role\"").containsMatchIn(payload)
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+}
+
+// Supabase client configuration (publishable client key ONLY — never a service_role or secret key).
+val supabaseUrl = configuredSetting(
+    propName = "voltdex.supabaseUrl",
+    envName = "VOLTDEX_SUPABASE_URL",
+    localKey = "VOLTDEX_SUPABASE_URL"
+)
+val supabasePublishableKey = configuredSetting(
+    propName = "voltdex.supabasePublishableKey",
+    envName = "VOLTDEX_SUPABASE_PUBLISHABLE_KEY",
+    localKey = "VOLTDEX_SUPABASE_PUBLISHABLE_KEY"
+)
+val debugSupabaseUrl = configuredSetting(
+    propName = "voltdex.debugSupabaseUrl",
+    envName = "VOLTDEX_DEBUG_SUPABASE_URL",
+    localKey = "VOLTDEX_DEBUG_SUPABASE_URL",
+    defaultValue = supabaseUrl
+)
+val debugSupabasePublishableKey = configuredSetting(
+    propName = "voltdex.debugSupabasePublishableKey",
+    envName = "VOLTDEX_DEBUG_SUPABASE_PUBLISHABLE_KEY",
+    localKey = "VOLTDEX_DEBUG_SUPABASE_PUBLISHABLE_KEY",
+    defaultValue = supabasePublishableKey
 )
 
-// Intentionally blank until a real HTTPS production domain is configured.
-val releaseBackendBaseUrl = configuredUrl(
-    propName = "voltdex.releaseBackendUrl",
-    localKey = "voltdex.releaseBackendUrl",
-    defaultValue = ""
-)
+val hostedTestStorePath = (
+    System.getenv("VOLTDEX_HOSTED_TEST_KEYSTORE_PATH")
+        ?: hostedTestKeystoreProps.getProperty("storeFile")
+    )?.trim().orEmpty()
+val hostedTestStorePassword = (
+    System.getenv("VOLTDEX_HOSTED_TEST_KEYSTORE_PASSWORD")
+        ?: hostedTestKeystoreProps.getProperty("storePassword")
+    )?.trim().orEmpty()
+val hostedTestKeyAlias = (
+    System.getenv("VOLTDEX_HOSTED_TEST_KEY_ALIAS")
+        ?: hostedTestKeystoreProps.getProperty("keyAlias")
+    )?.trim().orEmpty()
+val hostedTestKeyPassword = (
+    System.getenv("VOLTDEX_HOSTED_TEST_KEY_PASSWORD")
+        ?: hostedTestKeystoreProps.getProperty("keyPassword")
+    )?.trim().orEmpty()
+val hostedTestKeystoreFile = if (hostedTestStorePath.isNotEmpty()) {
+    val candidate = File(hostedTestStorePath)
+    if (candidate.isAbsolute) candidate else rootProject.file(hostedTestStorePath)
+} else {
+    null
+}
+val hostedTestSigningReady = hostedTestKeystoreFile != null &&
+    hostedTestKeystoreFile.isFile &&
+    hostedTestStorePassword.isNotEmpty() &&
+    hostedTestKeyAlias.isNotEmpty() &&
+    hostedTestKeyPassword.isNotEmpty()
 
 android {
     namespace = "com.jayesh.voltdex"
@@ -93,19 +154,48 @@ android {
         manifestPlaceholders["fcmAutoInitEnabled"] = fcmConfigValid.toString()
     }
 
+    signingConfigs {
+        if (hostedTestSigningReady) {
+            create("hostedTest") {
+                storeFile = hostedTestKeystoreFile
+                storePassword = hostedTestStorePassword
+                keyAlias = hostedTestKeyAlias
+                keyPassword = hostedTestKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
-            buildConfigField("String", "BACKEND_BASE_URL", escapedBuildConfigString(debugBackendBaseUrl))
+            buildConfigField("String", "SUPABASE_URL", escapedBuildConfigString(debugSupabaseUrl))
+            buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", escapedBuildConfigString(debugSupabasePublishableKey))
+            buildConfigField("String", "BACKEND_BASE_URL", escapedBuildConfigString(debugSupabaseUrl))
             buildConfigField("boolean", "ALLOW_LOCAL_HTTP", "true")
             buildConfigField("String", "FCM_TOPIC", "\"voltdex-catalogue-dev-v1\"")
         }
         release {
-            buildConfigField("String", "BACKEND_BASE_URL", escapedBuildConfigString(releaseBackendBaseUrl))
+            buildConfigField("String", "SUPABASE_URL", escapedBuildConfigString(supabaseUrl))
+            buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", escapedBuildConfigString(supabasePublishableKey))
+            buildConfigField("String", "BACKEND_BASE_URL", escapedBuildConfigString(supabaseUrl))
             buildConfigField("boolean", "ALLOW_LOCAL_HTTP", "false")
             buildConfigField("String", "FCM_TOPIC", "\"voltdex-catalogue-v1\"")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+            }
+        }
+        create("hostedTest") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
+            // Strictly bound to hosted settings; VOLTDEX_DEBUG_* emulator values can never override this variant.
+            buildConfigField("String", "SUPABASE_URL", escapedBuildConfigString(supabaseUrl))
+            buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", escapedBuildConfigString(supabasePublishableKey))
+            buildConfigField("String", "BACKEND_BASE_URL", escapedBuildConfigString(supabaseUrl))
+            buildConfigField("boolean", "ALLOW_LOCAL_HTTP", "false")
+            buildConfigField("String", "FCM_TOPIC", "\"voltdex-catalogue-dev-v1\"")
+            if (hostedTestSigningReady) {
+                signingConfig = signingConfigs.getByName("hostedTest")
             }
         }
     }
@@ -117,6 +207,50 @@ android {
         compose = true
         buildConfig = true
     }
+}
+
+val verifyHostedSupabaseConfig = tasks.register("verifyHostedSupabaseConfig") {
+    val url = supabaseUrl
+    val key = supabasePublishableKey
+    val hasSigning = hostedTestSigningReady
+    val keyLooksSecret = key.startsWith("sb_secret_", ignoreCase = true) || isServiceRoleJwt(key)
+    doLast {
+        if (url.isEmpty() || key.isEmpty()) {
+            throw GradleException(
+                "Missing hosted Supabase config. Set VOLTDEX_SUPABASE_URL and VOLTDEX_SUPABASE_PUBLISHABLE_KEY in local.properties."
+            )
+        }
+        if (keyLooksSecret) {
+            throw GradleException(
+                "Unsafe secret or service_role key rejected for hostedTest build. Use the publishable client key only."
+            )
+        }
+        val uri = try {
+            URI(url)
+        } catch (_: Exception) {
+            throw GradleException("Invalid VOLTDEX_SUPABASE_URL format.")
+        }
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        if (scheme != "https" || host.isEmpty()) {
+            throw GradleException("hostedTest requires an HTTPS VOLTDEX_SUPABASE_URL.")
+        }
+        if (host in setOf("10.0.2.2", "127.0.0.1", "localhost")) {
+            throw GradleException("hostedTest cannot target local emulator or loopback hosts ($host).")
+        }
+        if (uri.userInfo != null || uri.query != null || uri.fragment != null) {
+            throw GradleException("VOLTDEX_SUPABASE_URL must not contain credentials, query parameters, or fragments.")
+        }
+        if (!hasSigning) {
+            throw GradleException(
+                "Missing hostedTest signing configuration. Provide ignored keystore.properties (storeFile, storePassword, keyAlias, keyPassword)."
+            )
+        }
+    }
+}
+
+tasks.matching { it.name == "preHostedTestBuild" }.configureEach {
+    dependsOn(verifyHostedSupabaseConfig)
 }
 
 dependencies {

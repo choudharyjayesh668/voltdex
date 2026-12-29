@@ -115,11 +115,11 @@ fun HomeScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             HomeSearchBar(onClick = onSearchBarClick)
                             Spacer(modifier = Modifier.height(10.dp))
-                            if (!uiState.isRealCatalogue) {
+                            if (!uiState.isRealCatalogue && uiState.hasLocalProducts && !uiState.syncState.isSyncing) {
                                 DemoDataBadge(
                                     text = "Demo Data • Synthetic prices for preview"
                                 )
-                            } else if (uiState.hasDemoPrices) {
+                            } else if (uiState.isRealCatalogue && uiState.hasDemoPrices) {
                                 DemoDataBadge(
                                     text = "Demo Catalogue • Backend preview prices"
                                 )

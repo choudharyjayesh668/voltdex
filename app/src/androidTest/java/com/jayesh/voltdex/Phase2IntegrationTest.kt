@@ -1,15 +1,19 @@
 package com.jayesh.voltdex
 
 import android.content.Context
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.jayesh.voltdex.data.local.VoltDexDatabase
 import com.jayesh.voltdex.data.repository.ProductRepository
 import com.jayesh.voltdex.domain.model.PriceRangePreset
@@ -129,11 +133,61 @@ class VoltDexUiNavigationTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
+    @Before
+    fun grantLocalNetworkPermissionForAndroid17() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        runCatching {
+            instrumentation.uiAutomation.grantRuntimePermission(
+                instrumentation.targetContext.packageName,
+                "android.permission.ACCESS_LOCAL_NETWORK"
+            )
+        }
+        // Reset in-memory session so each test exercises true cold-start Auth gate.
+        com.jayesh.voltdex.data.local.VoltDexAppContainer
+            .getInstance(instrumentation.targetContext)
+            .sessionManager
+            .clearSessionLocally()
+    }
+
     @Test
     fun bottomNavigationAndReadOnlyUiWorkWithoutModificationControls() {
-        // Wait for Home screen to finish seeding/loading
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            composeRule.onAllNodesWithText("Brands").fetchSemanticsNodes().isNotEmpty()
+        // Cold launch MUST display Login screen first (no catalogue flash, no password requirements).
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Sign in").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Create account").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Confirm password").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Brands").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Admin", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+
+        // Tapping Create account MUST immediately open the Registration screen without validation.
+        composeRule.onNodeWithText("Create account").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Confirm password").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Already have an account? Sign in").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Enter a valid email address.").fetchSemanticsNodes().isEmpty())
+
+        // Create a disposable synthetic tester account against the local debug Supabase stack (10.0.2.2:54321).
+        val rand = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val pw = "EmuTest!$rand#A1"
+        composeRule.onNodeWithText("Email").performScrollTo().performTextInput("emu-$rand@example.invalid")
+        composeRule.onNodeWithText("Password").performScrollTo().performTextInput(pw)
+        composeRule.onNodeWithText("Confirm password").performScrollTo().performTextInput(pw)
+        composeRule.onNodeWithText("Create account").performScrollTo().performClick()
+
+        // Wait for Home screen to finish authenticating and syncing catalogue (local DB may hold 10k+ products).
+        try {
+            composeRule.waitUntil(timeoutMillis = 60_000L) {
+                composeRule.onAllNodesWithText("Brands").fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (e: Throwable) {
+            val allText = composeRule.onAllNodes(androidx.compose.ui.test.hasText("", substring = true))
+                .fetchSemanticsNodes()
+                .mapNotNull { node ->
+                    node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString("")
+                }
+            throw AssertionError("Brands did not appear. Visible text: $allText", e)
         }
 
         composeRule.onNodeWithText("VoltDex").assertIsDisplayed()
@@ -154,7 +208,7 @@ class VoltDexUiNavigationTest {
         composeRule.onNodeWithText("Light").assertIsDisplayed()
         composeRule.onNodeWithText("Dark").assertIsDisplayed()
 
-        // Confirm no Excel upload / edit / admin controls exist
+        // Confirm no Excel upload / edit / admin controls exist for a regular tester
         assertTrue(composeRule.onAllNodesWithText("Upload", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("Import", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("Admin", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())

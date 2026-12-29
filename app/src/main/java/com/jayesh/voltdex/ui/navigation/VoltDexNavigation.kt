@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
@@ -40,6 +42,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.jayesh.voltdex.ui.screens.AdminScreen
 import com.jayesh.voltdex.ui.screens.BrandsScreen
 import com.jayesh.voltdex.ui.screens.HomeScreen
 import com.jayesh.voltdex.ui.screens.ProductDetailsScreen
@@ -47,6 +50,7 @@ import com.jayesh.voltdex.ui.screens.SavedProductsScreen
 import com.jayesh.voltdex.ui.screens.SearchScreen
 import com.jayesh.voltdex.ui.screens.SettingsScreen
 import com.jayesh.voltdex.ui.theme.VoltDexThemeTokens
+import com.jayesh.voltdex.viewmodel.AdminViewModel
 import com.jayesh.voltdex.viewmodel.HomeViewModel
 import com.jayesh.voltdex.viewmodel.ProductDetailsViewModel
 import com.jayesh.voltdex.viewmodel.SavedProductsViewModel
@@ -70,6 +74,12 @@ enum class BottomNavDestination(
         label = "Saved",
         selectedIcon = Icons.Filled.Bookmark,
         unselectedIcon = Icons.Outlined.BookmarkBorder
+    ),
+    ADMIN(
+        route = "admin",
+        label = "Admin",
+        selectedIcon = Icons.Filled.AdminPanelSettings,
+        unselectedIcon = Icons.Outlined.AdminPanelSettings
     ),
     SETTINGS(
         route = "settings",
@@ -101,22 +111,31 @@ object VoltDexRoutes {
 }
 
 @Composable
-fun VoltDexApp() {
+fun VoltDexApp(
+    userId: String = "",
+    userEmail: String? = null,
+    isOwner: Boolean = false,
+    onSignOut: () -> Unit = {}
+) {
+    // Key navigation graph by userId + isOwner so switching accounts or losing owner
+    // privilege immediately discards the entire previous back stack.
+    androidx.compose.runtime.key(userId, isOwner) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
 
-    val topLevelRoutes = setOf(
-        BottomNavDestination.HOME.route,
-        BottomNavDestination.SAVED.route,
-        BottomNavDestination.SETTINGS.route
-    )
+    val visibleDestinations = if (isOwner) {
+        BottomNavDestination.entries
+    } else {
+        BottomNavDestination.entries.filterNot { it == BottomNavDestination.ADMIN }
+    }
+    val topLevelRoutes = visibleDestinations.map { it.route }.toSet()
     val showBottomBar = currentDestination?.route in topLevelRoutes
 
     // Preserve tab state and scroll positions across bottom bar switches
-    val homeViewModel: HomeViewModel = viewModel()
-    val savedViewModel: SavedProductsViewModel = viewModel()
-    val settingsViewModel: SettingsViewModel = viewModel()
+    val homeViewModel: HomeViewModel = viewModel(key = "home_$userId")
+    val savedViewModel: SavedProductsViewModel = viewModel(key = "saved_$userId")
+    val settingsViewModel: SettingsViewModel = viewModel(key = "settings_$userId")
 
     val homeListState = rememberLazyListState()
     val savedListState = rememberLazyListState()
@@ -134,7 +153,7 @@ fun VoltDexApp() {
                         containerColor = MaterialTheme.colorScheme.surface,
                         tonalElevation = 0.dp
                     ) {
-                        BottomNavDestination.entries.forEach { destination ->
+                        visibleDestinations.forEach { destination ->
                             val selected = currentDestination?.hierarchy?.any {
                                 it.route == destination.route
                             } == true
@@ -331,6 +350,26 @@ fun VoltDexApp() {
                 )
             }
 
+            if (isOwner) {
+                composable(BottomNavDestination.ADMIN.route) {
+                    val adminViewModel: AdminViewModel = viewModel(key = "admin_$userId")
+                    val adminUiState by adminViewModel.uiState.collectAsStateWithLifecycle()
+                    AdminScreen(
+                        uiState = adminUiState,
+                        viewModel = adminViewModel,
+                        onReturnToCatalogue = {
+                            navController.navigate(BottomNavDestination.HOME.route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    inclusive = false
+                                }
+                                launchSingleTop = true
+                            }
+                        },
+                        onSignOut = onSignOut
+                    )
+                }
+            }
+
             composable(BottomNavDestination.SETTINGS.route) {
                 val uiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
                 SettingsScreen(
@@ -338,9 +377,12 @@ fun VoltDexApp() {
                     listState = settingsListState,
                     onSelectTheme = settingsViewModel::setThemeMode,
                     onClearSearchHistory = settingsViewModel::clearSearchHistory,
-                    onCheckForUpdates = settingsViewModel::checkForUpdates
+                    onCheckForUpdates = settingsViewModel::checkForUpdates,
+                    signedInEmail = userEmail,
+                    onSignOut = onSignOut
                 )
             }
         }
+    }
     }
 }
