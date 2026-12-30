@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,16 +39,10 @@ fun ProductCard(
     modifier: Modifier = Modifier
 ) {
     val extendedColors = VoltDexThemeTokens.colors
-    val colourText = product.colour.takeIf { it.isNotBlank() && !it.equals("N/A", ignoreCase = true) }
-    val metadataLine = buildString {
-        append(product.productCode)
-        if (colourText != null) {
-            append(" • ")
-            append(colourText)
-        }
-        if (!product.isAvailable) {
-            append(" • Unavailable")
-        }
+    val formattedPrice = if (product.isAvailable) {
+        PriceFormatter.formatPaiseToInr(product.pricePaise).removeSuffix(".00")
+    } else {
+        "Unavailable"
     }
 
     Surface(
@@ -63,32 +57,27 @@ fun ProductCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    start = 12.dp,
-                    top = 12.dp,
-                    end = 8.dp,
-                    bottom = 12.dp
-                ),
+                .padding(start = 10.dp, top = 10.dp, end = 4.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Fixed 52dp x 52dp product thumbnail (prevents layout shift while loading)
             ProductThumbnail(
                 product = product,
-                size = 52.dp,
-                cornerRadius = 10.dp,
-                innerPadding = 4.dp
+                size = 58.dp,
+                cornerRadius = 11.dp,
+                innerPadding = 4.dp,
+                overrideContainerColor = extendedColors.thumbnailContainer,
+                showBorder = false
             )
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            // Centre: Company, product name, product code & colour variant
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = product.companyName.uppercase(),
-                    style = MaterialTheme.typography.labelMedium,
+                    text = product.companyName,
+                    style = MaterialTheme.typography.bodySmall,
                     color = extendedColors.secondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -97,29 +86,44 @@ fun ProductCard(
                 Text(
                     text = product.productName,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(1.dp))
-
-                Text(
-                    text = metadataLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = extendedColors.secondaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (!product.isAvailable) {
+                    Text(
+                        text = "Discontinued",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Right: Bookmark action + price + price type
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.SpaceBetween
+            Row(
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(
+                    text = formattedPrice,
+                    style = if (product.isAvailable) {
+                        MaterialTheme.typography.titleLarge
+                    } else {
+                        MaterialTheme.typography.labelLarge
+                    },
+                    fontWeight = FontWeight.Bold,
+                    color = if (product.isAvailable) {
+                        extendedColors.price
+                    } else {
+                        extendedColors.secondaryText
+                    },
+                    textAlign = TextAlign.End,
+                    maxLines = 1
+                )
+
                 IconButton(
                     onClick = onToggleFavourite,
                     modifier = Modifier.size(VoltDexDimens.MinTouchTarget)
@@ -132,42 +136,11 @@ fun ProductCard(
                             "Save ${product.productName}"
                         },
                         tint = if (isFavourite) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            extendedColors.secondaryText
-                        }
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.padding(end = 6.dp),
-                    horizontalAlignment = Alignment.End
-                ) {
-                    Text(
-                        text = if (product.isAvailable) {
-                            PriceFormatter.formatPaiseToInr(product.pricePaise)
-                        } else {
-                            "Unavailable"
-                        },
-                        style = if (product.isAvailable) {
-                            MaterialTheme.typography.titleLarge
-                        } else {
-                            MaterialTheme.typography.labelLarge
-                        },
-                        color = if (product.isAvailable) {
                             extendedColors.price
                         } else {
-                            extendedColors.secondaryText
+                            MaterialTheme.colorScheme.onSurface
                         },
-                        textAlign = TextAlign.End,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = if (product.isAvailable) product.priceType else "Discontinued",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = extendedColors.secondaryText,
-                        textAlign = TextAlign.End,
-                        maxLines = 1
+                        modifier = Modifier.size(23.dp)
                     )
                 }
             }

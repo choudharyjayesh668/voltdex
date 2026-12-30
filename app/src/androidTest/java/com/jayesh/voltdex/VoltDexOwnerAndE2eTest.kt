@@ -200,17 +200,18 @@ class VoltDexOwnerAndE2eTest {
         // 3. Real Owner login via Compose UI
         composeRule.onNodeWithText("Password").performScrollTo().performTextInput(ownerPass)
         composeRule.onNodeWithText("Sign in").performScrollTo().performClick()
-        composeRule.waitUntil(timeoutMillis = 20_000L) {
-            composeRule.onAllNodesWithText("Admin").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText("Admin").assertIsDisplayed()
         // Wait for Home sync settle
         composeRule.waitUntil(timeoutMillis = 20_000L) {
-            composeRule.onAllNodesWithText("Brands").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Companies").fetchSemanticsNodes().isNotEmpty()
         }
         saveScreenshot("02_owner_home_admin_tab")
 
-        // 4. Open Admin -> Overview
+        // 4. Open Profile -> Admin -> Overview
+        composeRule.onNodeWithContentDescription("Profile").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Admin").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Admin").assertIsDisplayed()
         composeRule.onNodeWithText("Admin").performClick()
         composeRule.waitUntil(timeoutMillis = 15_000L) {
             composeRule.onAllNodesWithText("Catalogue Summary").fetchSemanticsNodes().isNotEmpty()

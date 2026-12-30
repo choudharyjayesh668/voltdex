@@ -30,6 +30,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
 import com.jayesh.voltdex.BuildConfig
+import com.jayesh.voltdex.R
 import com.jayesh.voltdex.data.local.DemoImageCatalog
 import com.jayesh.voltdex.data.local.VoltDexImageLoader
 import com.jayesh.voltdex.domain.model.Product
@@ -41,7 +42,7 @@ import com.jayesh.voltdex.utils.ResolvedImageSource
 /**
  * Reusable asynchronous product image component with strict fallback priority:
  * 1. Product-specific remote thumbnail/image (versioned cache key)
- * 2. Associated local demonstration WebP illustration
+ * 2. Associated local demonstration illustration (transparent cutout when available)
  * 3. Category-specific vector icon
  * 4. Generic electrical product icon
  *
@@ -54,7 +55,9 @@ fun ProductThumbnail(
     size: Dp = 52.dp,
     cornerRadius: Dp = 10.dp,
     innerPadding: Dp = 4.dp,
-    preferFullImage: Boolean = false
+    preferFullImage: Boolean = false,
+    overrideContainerColor: Color? = null,
+    showBorder: Boolean = true
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -90,25 +93,31 @@ fun ProductThumbnail(
 
     var remoteLoadFailed by remember(resolvedSource) { mutableStateOf(false) }
 
-    // Studio demo illustrations have pure white backgrounds, so white backing keeps
-    // them seamlessly integrated in both Light and Dark themes without harsh halos.
-    val hasRasterImage = when (resolvedSource) {
-        is ResolvedImageSource.Remote -> !remoteLoadFailed
-        is ResolvedImageSource.DemoAsset -> DemoImageCatalog.drawableForKey(resolvedSource.key) != null
+    val transparentDemoDrawable = if (resolvedSource is ResolvedImageSource.DemoAsset) {
+        transparentCutoutForDemo(resolvedSource.key, product.colour)
+    } else {
+        null
+    }
+
+    val hasOpaqueRasterImage = when {
+        transparentDemoDrawable != null -> false
+        resolvedSource is ResolvedImageSource.Remote -> !remoteLoadFailed
+        resolvedSource is ResolvedImageSource.DemoAsset -> DemoImageCatalog.drawableForKey(resolvedSource.key) != null
         else -> false
     }
 
-    val containerColor = if (hasRasterImage) {
-        Color.White
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
+    val containerColor = when {
+        overrideContainerColor != null && !hasOpaqueRasterImage -> overrideContainerColor
+        hasOpaqueRasterImage -> Color.White
+        overrideContainerColor != null -> overrideContainerColor
+        else -> MaterialTheme.colorScheme.surfaceVariant
     }
 
     Surface(
         modifier = modifier.size(size),
         shape = RoundedCornerShape(cornerRadius),
         color = containerColor,
-        border = BorderStroke(1.dp, extendedColors.border),
+        border = if (showBorder) BorderStroke(1.dp, extendedColors.border) else null,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp
     ) {
@@ -145,6 +154,24 @@ fun ProductThumbnail(
                     )
                 }
 
+                transparentDemoDrawable != null -> {
+                    val request = remember(transparentDemoDrawable, sizePx, preferFullImage) {
+                        ImageRequest.Builder(context)
+                            .data(transparentDemoDrawable)
+                            .size(Size(sizePx, sizePx))
+                            .allowHardware(true)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = request,
+                        imageLoader = imageLoader,
+                        contentDescription = "${product.category} illustration",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
                 resolvedSource is ResolvedImageSource.DemoAsset -> {
                     val drawableRes = DemoImageCatalog.drawableForKey(resolvedSource.key)
                     if (drawableRes != null) {
@@ -154,7 +181,7 @@ fun ProductThumbnail(
                                 .size(Size(sizePx, sizePx))
                                 .allowHardware(true)
                                 .allowRgb565(!preferFullImage)
-                                .crossfade(false) // Instant local decode; avoids flicker during fast scroll
+                                .crossfade(false)
                                 .build()
                         }
                         AsyncImage(
@@ -192,6 +219,18 @@ fun ProductThumbnail(
             }
         }
     }
+}
+
+private fun transparentCutoutForDemo(key: String, colour: String): Int? = when (key) {
+    DemoImageCatalog.KEY_SWITCH -> R.drawable.featured_switch
+    DemoImageCatalog.KEY_LED_BULB -> R.drawable.featured_led_bulb
+    DemoImageCatalog.KEY_MCB -> R.drawable.featured_mcb
+    DemoImageCatalog.KEY_WIRE -> if (colour.equals("Blue", ignoreCase = true)) {
+        R.drawable.featured_wire_blue
+    } else {
+        R.drawable.featured_wire_red
+    }
+    else -> null
 }
 
 @Composable
