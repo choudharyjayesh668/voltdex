@@ -7,7 +7,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,10 +58,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.jayesh.voltdex.data.admin.AdminCompanySummary
 import com.jayesh.voltdex.data.admin.AdminProductItem
+import com.jayesh.voltdex.data.local.CompanyLogoStore
+import com.jayesh.voltdex.ui.components.CompanyLogoImage
+import com.jayesh.voltdex.ui.components.companyMonogram
 import com.jayesh.voltdex.ui.theme.VoltDexDimens
 import com.jayesh.voltdex.ui.theme.VoltDexThemeTokens
 import com.jayesh.voltdex.utils.PriceFormatter
@@ -213,6 +220,8 @@ fun AdminScreen(
                 uiState = uiState,
                 onCreate = viewModel::createCompany,
                 onUpdate = viewModel::updateCompany,
+                onUploadLogo = viewModel::uploadCompanyLogo,
+                onRemoveLogo = viewModel::removeCompanyLogo,
                 onExport = { cid ->
                     exportCompanyId = cid
                     exportLauncher.launch("voltdex-$cid.xlsx")
@@ -317,11 +326,23 @@ private fun AdminCompaniesTab(
     uiState: AdminUiState,
     onCreate: (id: String, name: String, active: Boolean) -> Unit,
     onUpdate: (id: String, name: String, active: Boolean) -> Unit,
+    onUploadLogo: (AdminCompanySummary, Uri) -> Unit,
+    onRemoveLogo: (AdminCompanySummary) -> Unit,
     onExport: (String) -> Unit,
     onImportForCompany: (String) -> Unit
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<AdminCompanySummary?>(null) }
+    var logoTarget by remember { mutableStateOf<AdminCompanySummary?>(null) }
+    var confirmRemoveLogo by remember { mutableStateOf<AdminCompanySummary?>(null) }
+
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val target = logoTarget
+        if (uri != null && target != null) {
+            onUploadLogo(target, uri)
+        }
+        logoTarget = null
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -340,14 +361,48 @@ private fun AdminCompaniesTab(
             }
         }
         items(uiState.companies, key = { it.id }) { company ->
+            val logo = CompanyLogoStore.findLogo(
+                logos = uiState.companyLogos,
+                remoteId = company.id,
+                name = company.displayName
+            )
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(VoltDexDimens.CardRadius),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, VoltDexThemeTokens.colors.border)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (logo != null) Color.White else MaterialTheme.colorScheme.primaryContainer,
+                            border = if (logo != null) BorderStroke(1.dp, VoltDexThemeTokens.colors.border) else null
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (logo != null) {
+                                    CompanyLogoImage(
+                                        logo = logo,
+                                        contentDescription = "${company.displayName} logo",
+                                        cornerRadius = 12.dp,
+                                        innerPadding = 4.dp,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(
+                                        text = companyMonogram(company.displayName),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(company.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(
@@ -368,14 +423,63 @@ private fun AdminCompaniesTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = VoltDexThemeTokens.colors.secondaryText
                     )
-                    OutlinedButton(
-                        onClick = { onImportForCompany(company.id) },
-                        enabled = company.active,
-                        shape = RoundedCornerShape(10.dp)
-                    ) { Text("Import Excel") }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { onImportForCompany(company.id) },
+                            enabled = company.active,
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("Import Excel", maxLines = 1) }
+                        OutlinedButton(
+                            onClick = {
+                                logoTarget = company
+                                logoPicker.launch("image/*")
+                            },
+                            enabled = !uiState.isWorking,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (logo != null) "Change logo" else "Upload logo", maxLines = 1)
+                        }
+                        if (logo != null) {
+                            IconButton(
+                                onClick = { confirmRemoveLogo = company },
+                                enabled = !uiState.isWorking
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Remove logo",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    confirmRemoveLogo?.let { company ->
+        AlertDialog(
+            onDismissRequest = { confirmRemoveLogo = null },
+            title = { Text("Remove company logo?") },
+            text = { Text("Remove the logo for '${company.displayName}' for all devices?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRemoveLogo = null
+                        onRemoveLogo(company)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemoveLogo = null }) { Text("Cancel") } }
+        )
     }
 
     if (showCreate) {

@@ -86,6 +86,48 @@ class SupabaseRpcClient(
         }
     }
 
+    suspend fun downloadStorageObject(
+        bucket: String,
+        storageKey: String,
+        maxBytes: Int = 5 * 1024 * 1024
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val cfg = sessionManager.validConfig
+            ?: throw SupabaseApiException(0, "Supabase is not configured.")
+        val cleanKey = sanitizeStorageKey(storageKey)
+        val url = SupabaseHttpFactory.resolveEndpoint(
+            cfg.baseUrl,
+            "storage/v1/object/authenticated/$bucket/$cleanKey"
+        )
+        executeWithSingleAuthRetry(cfg) { token ->
+            val request = Request.Builder()
+                .url(url)
+                .withSupabaseHeaders(cfg.publishableKey, token)
+                .get()
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val body = response.body?.string().orEmpty()
+                    throw mapHttpError(response.code, body)
+                }
+                val stream = response.body?.byteStream()
+                    ?: throw SupabaseApiException(response.code, "Empty storage response body.")
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read == -1) break
+                    total += read
+                    if (total > maxBytes) {
+                        throw SupabaseApiException(0, "Downloaded image exceeds maximum allowed size.")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+        }
+    }
+
     suspend fun deleteStorageObject(
         bucket: String,
         storageKey: String

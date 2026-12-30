@@ -52,10 +52,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jayesh.voltdex.R
+import com.jayesh.voltdex.data.local.CompanyLogoEntry
+import com.jayesh.voltdex.data.local.CompanyLogoStore
 import com.jayesh.voltdex.data.sync.SyncPhase
 import com.jayesh.voltdex.domain.model.CategorySummary
 import com.jayesh.voltdex.domain.model.Company
 import com.jayesh.voltdex.domain.model.Product
+import com.jayesh.voltdex.ui.components.CompanyLogoImage
 import com.jayesh.voltdex.ui.components.DemoDataBadge
 import com.jayesh.voltdex.ui.components.ErrorStateView
 import com.jayesh.voltdex.ui.components.LoadingStateView
@@ -158,6 +161,7 @@ fun HomeScreen(
                             Spacer(modifier = Modifier.height(20.dp))
                             BrandsSection(
                                 companies = uiState.companies,
+                                companyLogos = uiState.companyLogos,
                                 onBrandClick = onBrandClick,
                                 onViewAllClick = onViewAllBrandsClick
                             )
@@ -351,6 +355,7 @@ private fun SearchField(
 @Composable
 private fun BrandsSection(
     companies: List<Company>,
+    companyLogos: Map<String, CompanyLogoEntry>,
     onBrandClick: (Company) -> Unit,
     onViewAllClick: () -> Unit
 ) {
@@ -398,6 +403,11 @@ private fun BrandsSection(
                     group.forEachIndexed { index, company ->
                         CompanyTile(
                             company = company,
+                            logo = CompanyLogoStore.findLogo(
+                                logos = companyLogos,
+                                remoteId = company.remoteId,
+                                name = company.name
+                            ),
                             index = row * 3 + index,
                             modifier = Modifier.weight(1f),
                             onClick = { onBrandClick(company) }
@@ -432,6 +442,7 @@ private val darkTilePalette = listOf(
 @Composable
 private fun CompanyTile(
     company: Company,
+    logo: CompanyLogoEntry?,
     index: Int,
     modifier: Modifier,
     onClick: () -> Unit
@@ -448,59 +459,73 @@ private fun CompanyTile(
         else -> palette[index % palette.size] to null
     }
 
+    val hasCustomLogo = logo != null
+    val tileBackground = if (hasCustomLogo) Color.White else Color(tileStyle.first)
+    val tileContentColor = if (hasCustomLogo) Color(0xFF14181F) else MaterialTheme.colorScheme.onBackground
+    val tileBorder = if (hasCustomLogo) {
+        BorderStroke(VoltDexDimens.BorderWidth, VoltDexThemeTokens.colors.border)
+    } else {
+        null
+    }
+
     Surface(
         onClick = onClick,
         modifier = modifier.aspectRatio(0.92f),
         shape = RoundedCornerShape(13.dp),
-        color = Color(tileStyle.first),
-        contentColor = MaterialTheme.colorScheme.onBackground
+        color = tileBackground,
+        contentColor = tileContentColor,
+        border = tileBorder
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+                .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    logo != null -> {
+                        CompanyLogoImage(
+                            logo = logo,
+                            contentDescription = "${company.name} logo",
+                            cornerRadius = 12.dp,
+                            innerPadding = 4.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    tileStyle.second != null -> {
+                        Image(
+                            painter = painterResource(tileStyle.second!!),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = companyMonogram(company.name),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+            }
             Text(
                 text = company.name,
                 fontWeight = FontWeight.Bold,
-                fontSize = 14.5.sp,
-                lineHeight = 17.sp,
-                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 14.sp,
+                lineHeight = 16.sp,
+                color = tileContentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val drawableRes = tileStyle.second
-            if (drawableRes != null) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(drawableRes),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = companyMonogram(company.name),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f)
-                    )
-                }
-            }
         }
     }
 }
