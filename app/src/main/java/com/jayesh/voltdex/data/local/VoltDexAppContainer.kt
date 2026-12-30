@@ -6,6 +6,7 @@ import com.jayesh.voltdex.data.admin.AdminRepository
 import com.jayesh.voltdex.data.repository.ProductRepository
 import com.jayesh.voltdex.data.repository.UserPreferencesRepository
 import com.jayesh.voltdex.data.supabase.AndroidKeystoreSessionStore
+import com.jayesh.voltdex.data.supabase.CompanyLogoSyncManager
 import com.jayesh.voltdex.data.supabase.SupabaseAuthClient
 import com.jayesh.voltdex.data.supabase.SupabaseCatalogueDataSource
 import com.jayesh.voltdex.data.supabase.SupabaseHttpFactory
@@ -93,6 +94,20 @@ class VoltDexAppContainer private constructor(context: Context) {
         )
     }
 
+    val companyLogoStore: CompanyLogoStore by lazy {
+        CompanyLogoStore(appContext)
+    }
+
+    val companyLogoSyncManager: CompanyLogoSyncManager by lazy {
+        CompanyLogoSyncManager(
+            rpcClient = supabaseRpcClient,
+            logoStore = companyLogoStore,
+            isAuthenticatedProvider = { sessionManager.isSignedIn },
+            isOwnerProvider = { sessionManager.isOwner },
+            verifyOwnerLive = { sessionManager.verifyOwnerLive() }
+        )
+    }
+
     val accountPreferencesManager: AccountPreferencesManager by lazy {
         AccountPreferencesManager(appContext)
     }
@@ -128,7 +143,8 @@ class VoltDexAppContainer private constructor(context: Context) {
             supabaseDataSourceProvider = {
                 if (sessionManager.validConfig != null) supabaseCatalogueDataSource else null
             },
-            isAuthenticatedProvider = { sessionManager.isSignedIn }
+            isAuthenticatedProvider = { sessionManager.isSignedIn },
+            onLogoSync = { companyLogoSyncManager.syncLogos() }
         )
     }
 
@@ -142,7 +158,8 @@ class VoltDexAppContainer private constructor(context: Context) {
             syncEngine = catalogueSyncEngine,
             firebaseSyncManager = firebaseSyncManager,
             isAuthenticatedProvider = { sessionManager.isSignedIn },
-            onBeforeSync = { sessionManager.restoreSessionIfNeeded() }
+            onBeforeSync = { sessionManager.restoreSessionIfNeeded() },
+            logoSyncManager = companyLogoSyncManager
         )
     }
 

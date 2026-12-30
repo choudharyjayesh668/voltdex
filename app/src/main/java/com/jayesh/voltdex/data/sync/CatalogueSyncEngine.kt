@@ -45,7 +45,8 @@ class CatalogueSyncEngine(
     private val maxRequestRetries: Int = MAX_REQUEST_RETRIES,
     private val onCatalogueChanged: (() -> Unit)? = null,
     private val supabaseDataSourceProvider: (() -> SupabaseCatalogueDataSource?)? = null,
-    private val isAuthenticatedProvider: () -> Boolean = { true }
+    private val isAuthenticatedProvider: () -> Boolean = { true },
+    private val onLogoSync: (suspend () -> Unit)? = null
 ) {
     private val companyDao = database.companyDao()
     private val productDao = database.productDao()
@@ -169,6 +170,12 @@ class CatalogueSyncEngine(
             if (result is SyncResult.InitialSyncComplete || result is SyncResult.IncrementalSyncComplete) {
                 FailedImageTracker.clear()
                 onCatalogueChanged?.invoke()
+            }
+            if (result is SyncResult.InitialSyncComplete ||
+                result is SyncResult.IncrementalSyncComplete ||
+                result is SyncResult.UpToDate
+            ) {
+                runCatching { onLogoSync?.invoke() }
             }
             result
         } catch (e: SupabaseAuthExpiredException) {

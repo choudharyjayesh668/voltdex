@@ -26,9 +26,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.jayesh.voltdex.data.local.CompanyLogoStore
 import com.jayesh.voltdex.domain.model.Company
+import com.jayesh.voltdex.ui.components.CompanyLogoImage
 import com.jayesh.voltdex.ui.components.DemoDataBadge
 import com.jayesh.voltdex.ui.components.ErrorStateView
 import com.jayesh.voltdex.ui.components.LoadingStateView
@@ -127,19 +130,35 @@ fun BrandsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center
+                                val logo = CompanyLogoStore.findLogo(
+                                    logos = uiState.companyLogos,
+                                    remoteId = company.remoteId,
+                                    name = company.name
+                                )
+                                Surface(
+                                    modifier = Modifier.size(44.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (logo != null) Color.White else MaterialTheme.colorScheme.primaryContainer,
+                                    border = if (logo != null) BorderStroke(VoltDexDimens.BorderWidth, VoltDexThemeTokens.colors.border) else null
                                 ) {
-                                    Text(
-                                        text = companyMonogram(company.name),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (logo != null) {
+                                            CompanyLogoImage(
+                                                logo = logo,
+                                                contentDescription = "${company.name} logo",
+                                                cornerRadius = 12.dp,
+                                                innerPadding = 4.dp,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text(
+                                                text = companyMonogram(company.name),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

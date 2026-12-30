@@ -17,6 +17,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.jayesh.voltdex.data.supabase.CompanyLogoSyncManager
 import com.jayesh.voltdex.utils.FailedImageTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +38,8 @@ class CatalogueSyncScheduler(
     private val firebaseSyncManager: FirebaseSyncManager? = null,
     private val isAuthenticatedProvider: () -> Boolean = { false },
     hintStore: PendingSyncHintStore = SharedPrefsPendingSyncHintStore(context),
-    private val onBeforeSync: (suspend () -> Boolean)? = null
+    private val onBeforeSync: (suspend () -> Boolean)? = null,
+    private val logoSyncManager: CompanyLogoSyncManager? = null
 ) : CatalogueSyncTrigger {
 
     private val appContext = context.applicationContext
@@ -173,6 +175,7 @@ class CatalogueSyncScheduler(
                     firebaseSyncManager?.ensureSubscribedAsync()
                     val now = System.currentTimeMillis()
                     if (syncEngine.needsReconnectSync ||
+                        logoSyncManager?.needsReconnectSync == true ||
                         hintCoordinator.hasPendingWork() ||
                         now - lastForegroundTriggerMs >= FOREGROUND_THROTTLE_MS
                     ) {
@@ -180,6 +183,13 @@ class CatalogueSyncScheduler(
                         activeSyncJob?.cancel()
                         activeSyncJob = scope.launch {
                             runTrackedSync(isManualTrigger = false)
+                        }
+                    } else if (logoSyncManager?.shouldRunLightweightForegroundCheck() == true) {
+                        scope.launch {
+                            if (onBeforeSync != null && !onBeforeSync.invoke()) return@launch
+                            if (isAuthenticatedProvider()) {
+                                logoSyncManager.syncLogos()
+                            }
                         }
                     }
                 }
@@ -201,15 +211,20 @@ class CatalogueSyncScheduler(
                 override fun onAvailable(network: Network) {
                     if (!isAuthenticatedProvider()) return
                     FailedImageTracker.clear()
+                    val needsSync = syncEngine.needsReconnectSync ||
+                        logoSyncManager?.needsReconnectSync == true ||
+                        hintCoordinator.hasPendingWork()
                     if (onBeforeSync != null) {
                         scope.launch {
                             if (onBeforeSync.invoke() &&
-                                (syncEngine.needsReconnectSync || hintCoordinator.hasPendingWork())
+                                (syncEngine.needsReconnectSync ||
+                                    logoSyncManager?.needsReconnectSync == true ||
+                                    hintCoordinator.hasPendingWork())
                             ) {
                                 enqueueOneTimeSync()
                             }
                         }
-                    } else if (syncEngine.needsReconnectSync || hintCoordinator.hasPendingWork()) {
+                    } else if (needsSync) {
                         enqueueOneTimeSync()
                     }
                     if (firebaseSyncManager?.status == FirebaseSyncStatus.READY_PENDING_SUBSCRIPTION ||

@@ -17,6 +17,7 @@ import com.jayesh.voltdex.data.admin.AdminValidationErrorItem
 import com.jayesh.voltdex.data.admin.BulkImageAssignment
 import com.jayesh.voltdex.data.admin.ExcelWorkbookWriter
 import com.jayesh.voltdex.data.admin.ProductImageProcessor
+import com.jayesh.voltdex.data.local.CompanyLogoEntry
 import com.jayesh.voltdex.data.local.VoltDexAppContainer
 import com.jayesh.voltdex.data.supabase.SupabaseAccessDeniedException
 import com.jayesh.voltdex.data.supabase.SupabaseAuthExpiredException
@@ -58,6 +59,7 @@ data class AdminUiState(
     val summary: AdminDashboardSummary? = null,
     val storageUsage: AdminStorageUsage? = null,
     val companies: List<AdminCompanySummary> = emptyList(),
+    val companyLogos: Map<String, CompanyLogoEntry> = emptyMap(),
     val products: List<AdminProductItem> = emptyList(),
     val productsCompanyFilter: String? = null,
     val productsSearch: String = "",
@@ -78,12 +80,22 @@ data class AdminUiState(
 class AdminViewModel(application: Application) : AndroidViewModel(application) {
     private val container = VoltDexAppContainer.getInstance(application)
     private val adminRepo = container.adminRepository
+    private val companyLogoStore = container.companyLogoStore
+    private val companyLogoSyncManager = container.companyLogoSyncManager
     private val sessionManager = container.sessionManager
     private val contentResolver = application.contentResolver
     private var activeImportJob: Job? = null
 
     private val _uiState = MutableStateFlow(AdminUiState())
     val uiState: StateFlow<AdminUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            companyLogoStore.logos.collect { logos ->
+                _uiState.update { it.copy(companyLogos = logos) }
+            }
+        }
+    }
 
     fun selectTab(tab: AdminTab) {
         _uiState.update { it.copy(activeTab = tab, errorMessage = null, successMessage = null) }
@@ -131,6 +143,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     bulkCompanyId = it.bulkCompanyId ?: companies.firstOrNull { c -> c.active }?.id
                 )
             }
+            companyLogoSyncManager.syncLogos(includeAdminInactive = true)
         }
     }
 
@@ -156,6 +169,28 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     companies = companies,
                     successMessage = "Company '$name' updated."
                 )
+            }
+        }
+    }
+
+    fun uploadCompanyLogo(company: AdminCompanySummary, uri: Uri) {
+        launchWork("Uploading logo for ${company.displayName}...") {
+            withContext(Dispatchers.IO) {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    companyLogoSyncManager.uploadCompanyLogo(company.id, stream)
+                } ?: throw IllegalArgumentException("Could not open selected image.")
+            }
+            _uiState.update {
+                it.copy(successMessage = "Logo uploaded and synced for ${company.displayName}.")
+            }
+        }
+    }
+
+    fun removeCompanyLogo(company: AdminCompanySummary) {
+        launchWork("Removing logo for ${company.displayName}...") {
+            companyLogoSyncManager.removeCompanyLogo(company.id)
+            _uiState.update {
+                it.copy(successMessage = "Logo removed for ${company.displayName}.")
             }
         }
     }
