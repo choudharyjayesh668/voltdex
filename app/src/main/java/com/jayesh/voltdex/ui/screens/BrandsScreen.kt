@@ -67,7 +67,7 @@ fun BrandsScreen(
                 )
             }
             Text(
-                text = "All Brands",
+                text = "All companies",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.padding(start = 4.dp)
@@ -77,7 +77,7 @@ fun BrandsScreen(
         when {
             uiState.isLoading -> {
                 LoadingStateView(
-                    message = "Loading brands...",
+                    message = "Loading companies...",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -102,7 +102,7 @@ fun BrandsScreen(
                     if (uiState.companies.isNotEmpty() && !uiState.isRealCatalogue && !uiState.syncState.isSyncing) {
                         item(key = "demo_notice") {
                             DemoDataBadge(
-                                text = "Demo Data • ${uiState.companies.size} brands available"
+                                text = "Demo Data • ${uiState.companies.size} companies available"
                             )
                         }
                     }

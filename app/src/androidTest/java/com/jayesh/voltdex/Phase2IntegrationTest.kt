@@ -157,7 +157,7 @@ class VoltDexUiNavigationTest {
         }
         composeRule.onNodeWithText("Create account").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("Confirm password").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Brands").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Companies").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("Admin", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
 
         // Tapping Create account MUST immediately open the Registration screen without validation.
@@ -179,7 +179,7 @@ class VoltDexUiNavigationTest {
         // Wait for Home screen to finish authenticating and syncing catalogue (local DB may hold 10k+ products).
         try {
             composeRule.waitUntil(timeoutMillis = 60_000L) {
-                composeRule.onAllNodesWithText("Brands").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithText("Companies").fetchSemanticsNodes().isNotEmpty()
             }
         } catch (e: Throwable) {
             val allText = composeRule.onAllNodes(androidx.compose.ui.test.hasText("", substring = true))
@@ -187,19 +187,19 @@ class VoltDexUiNavigationTest {
                 .mapNotNull { node ->
                     node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString("")
                 }
-            throw AssertionError("Brands did not appear. Visible text: $allText", e)
+            throw AssertionError("Companies did not appear. Visible text: $allText", e)
         }
 
         composeRule.onNodeWithText("VoltDex").assertIsDisplayed()
-        composeRule.onNodeWithText("Search products, codes or brands").assertIsDisplayed()
-        composeRule.onNodeWithText("Brands").assertIsDisplayed()
+        composeRule.onNodeWithText("Search by name or code").assertIsDisplayed()
+        composeRule.onNodeWithText("Companies").assertIsDisplayed()
 
         // Navigate to Saved tab
-        composeRule.onNodeWithText("Saved").performClick()
+        composeRule.onNodeWithContentDescription("Saved").performClick()
         composeRule.waitForIdle()
 
-        // Navigate to Settings tab and verify catalogue info & read-only nature
-        composeRule.onNodeWithText("Settings").performClick()
+        // Navigate to Profile tab (contains Settings) and verify catalogue info & read-only nature
+        composeRule.onNodeWithContentDescription("Profile").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Appearance").fetchSemanticsNodes().isNotEmpty()
         }
@@ -214,15 +214,21 @@ class VoltDexUiNavigationTest {
         assertTrue(composeRule.onAllNodesWithText("Admin", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
 
         // Switch back to Home and open dedicated Search screen
-        composeRule.onNodeWithText("Home").performClick()
+        composeRule.onNodeWithContentDescription("Home").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Search products, codes or brands").performClick()
+        composeRule.onNodeWithText("Search by name or code").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Filters").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Filters").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Brand").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Brand").assertIsDisplayed()
         composeRule.onNodeWithText("Category").assertIsDisplayed()
         composeRule.onNodeWithText("Colour").assertIsDisplayed()
+        androidx.test.espresso.Espresso.pressBack()
+        composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Navigate back").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("VoltDex").assertIsDisplayed()

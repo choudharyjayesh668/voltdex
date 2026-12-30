@@ -54,7 +54,8 @@ fun SavedProductsScreen(
     onQueryChange: (String) -> Unit,
     onProductClick: (Long) -> Unit,
     onRemoveFavourite: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = VoltDexDimens.FloatingNavBottomClearance
 ) {
     val extendedColors = VoltDexThemeTokens.colors
 
@@ -140,7 +141,7 @@ fun SavedProductsScreen(
                         start = VoltDexDimens.ScreenHorizontalPadding,
                         end = VoltDexDimens.ScreenHorizontalPadding,
                         top = 4.dp,
-                        bottom = 24.dp
+                        bottom = bottomContentPadding
                     ),
                     verticalArrangement = Arrangement.spacedBy(VoltDexDimens.CardGap)
                 ) {

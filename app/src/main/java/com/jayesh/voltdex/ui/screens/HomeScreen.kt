@@ -1,61 +1,72 @@
 package com.jayesh.voltdex.ui.screens
 
+import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
-import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jayesh.voltdex.R
+import com.jayesh.voltdex.data.sync.SyncPhase
 import com.jayesh.voltdex.domain.model.CategorySummary
 import com.jayesh.voltdex.domain.model.Company
+import com.jayesh.voltdex.domain.model.Product
 import com.jayesh.voltdex.ui.components.DemoDataBadge
 import com.jayesh.voltdex.ui.components.ErrorStateView
 import com.jayesh.voltdex.ui.components.LoadingStateView
-import com.jayesh.voltdex.ui.components.RecentSearchesSheet
+import com.jayesh.voltdex.ui.components.ProductThumbnail
 import com.jayesh.voltdex.ui.components.SyncStatusPill
 import com.jayesh.voltdex.ui.components.VoltDexBrandMark
-import com.jayesh.voltdex.ui.components.categoryDisplayLabel
-import com.jayesh.voltdex.ui.components.categoryIconFor
 import com.jayesh.voltdex.ui.components.companyMonogram
 import com.jayesh.voltdex.ui.theme.VoltDexDimens
+import com.jayesh.voltdex.ui.theme.VoltDexTheme
 import com.jayesh.voltdex.ui.theme.VoltDexThemeTokens
+import com.jayesh.voltdex.utils.PriceFormatter
 import com.jayesh.voltdex.viewmodel.HomeUiState
 
 @Composable
@@ -70,18 +81,22 @@ fun HomeScreen(
     onViewAllBrandsClick: () -> Unit,
     onCategoryClick: (CategorySummary) -> Unit,
     onRetry: () -> Unit,
+    recentlyViewed: List<Product>,
+    onProductClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
-    onRetrySync: () -> Unit = {}
+    signedInEmail: String? = null,
+    onProfileClick: () -> Unit = {},
+    onRetrySync: () -> Unit = {},
+    bottomContentPadding: Dp = VoltDexDimens.FloatingNavBottomClearance
 ) {
-    var showHistorySheet by rememberSaveable { mutableStateOf(false) }
-
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
         HomeTopAppBar(
-            onHistoryClick = { showHistorySheet = true }
+            userInitial = userInitialFromEmail(signedInEmail),
+            onProfileClick = onProfileClick
         )
 
         when {
@@ -104,7 +119,7 @@ fun HomeScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 24.dp)
+                    contentPadding = PaddingValues(bottom = bottomContentPadding)
                 ) {
                     item(key = "search_hero") {
                         Column(
@@ -112,24 +127,24 @@ fun HomeScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = VoltDexDimens.ScreenHorizontalPadding)
                         ) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            HomeSearchBar(onClick = onSearchBarClick)
-                            Spacer(modifier = Modifier.height(10.dp))
+                            HomeSearchBanner(onClick = onSearchBarClick)
                             if (!uiState.isRealCatalogue && uiState.hasLocalProducts && !uiState.syncState.isSyncing) {
+                                Spacer(modifier = Modifier.height(8.dp))
                                 DemoDataBadge(
                                     text = "Demo Data • Synthetic prices for preview"
                                 )
                             } else if (uiState.isRealCatalogue && uiState.hasDemoPrices) {
+                                Spacer(modifier = Modifier.height(8.dp))
                                 DemoDataBadge(
                                     text = "Demo Catalogue • Backend preview prices"
                                 )
                             }
+                            // Only surface active sync, offline, or failure states — no permanent "Up to date" badge.
                             val showSyncPill = uiState.syncState.isSyncing ||
-                                uiState.syncState.phase is com.jayesh.voltdex.data.sync.SyncPhase.Offline ||
-                                uiState.syncState.phase is com.jayesh.voltdex.data.sync.SyncPhase.Failed ||
-                                (uiState.isRealCatalogue && uiState.syncState.catalogueVersion != null)
+                                uiState.syncState.phase is SyncPhase.Offline ||
+                                uiState.syncState.phase is SyncPhase.Failed
                             if (showSyncPill) {
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 SyncStatusPill(
                                     syncState = uiState.syncState,
                                     onRetry = onRetrySync
@@ -138,21 +153,9 @@ fun HomeScreen(
                         }
                     }
 
-                    if (uiState.recentSearches.isNotEmpty()) {
-                        item(key = "recent_searches") {
-                            Spacer(modifier = Modifier.height(VoltDexDimens.SectionSpacing))
-                            RecentSearchesSection(
-                                recentSearches = uiState.recentSearches,
-                                onSelect = onRecentSearchClick,
-                                onRemove = onRemoveRecentSearch,
-                                onClearAll = onClearRecentSearches
-                            )
-                        }
-                    }
-
                     if (uiState.companies.isNotEmpty()) {
                         item(key = "brands_section") {
-                            Spacer(modifier = Modifier.height(VoltDexDimens.SectionSpacing))
+                            Spacer(modifier = Modifier.height(20.dp))
                             BrandsSection(
                                 companies = uiState.companies,
                                 onBrandClick = onBrandClick,
@@ -161,71 +164,46 @@ fun HomeScreen(
                         }
                     }
 
-                    if (uiState.categories.isNotEmpty()) {
-                        item(key = "categories_header") {
-                            Spacer(modifier = Modifier.height(VoltDexDimens.SectionSpacing))
+                    if (recentlyViewed.isNotEmpty()) {
+                        item(key = "viewed_title") {
                             Text(
-                                text = "Categories",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "Recently viewed",
                                 color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.padding(horizontal = VoltDexDimens.ScreenHorizontalPadding)
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(
+                                    start = VoltDexDimens.ScreenHorizontalPadding,
+                                    end = VoltDexDimens.ScreenHorizontalPadding,
+                                    top = 20.dp,
+                                    bottom = 8.dp
+                                )
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
                         }
-
-                        val categoryRows = uiState.categories.chunked(3)
-                        items(
-                            items = categoryRows,
-                            key = { row -> row.joinToString("|") { it.name } }
-                        ) { rowItems ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        horizontal = VoltDexDimens.ScreenHorizontalPadding,
-                                        vertical = 5.dp
-                                    ),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                rowItems.forEach { category ->
-                                    CategoryTile(
-                                        category = category,
-                                        onClick = { onCategoryClick(category) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(3 - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
+                        items(recentlyViewed, key = { "viewed_${it.id}" }) { product ->
+                            ViewedRow(
+                                product = product,
+                                onClick = { onProductClick(product.id) }
+                            )
                         }
                     }
                 }
             }
         }
     }
-
-    if (showHistorySheet) {
-        RecentSearchesSheet(
-            recentSearches = uiState.recentSearches,
-            onSelect = onRecentSearchClick,
-            onRemove = onRemoveRecentSearch,
-            onClearAll = onClearRecentSearches,
-            onDismiss = { showHistorySheet = false }
-        )
-    }
 }
 
 @Composable
 private fun HomeTopAppBar(
-    onHistoryClick: () -> Unit
+    userInitial: String,
+    onProfileClick: () -> Unit
 ) {
+    val extendedColors = VoltDexThemeTokens.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
                 start = VoltDexDimens.ScreenHorizontalPadding,
-                end = 8.dp,
+                end = VoltDexDimens.ScreenHorizontalPadding,
                 top = 12.dp,
                 bottom = 8.dp
             ),
@@ -236,7 +214,7 @@ private fun HomeTopAppBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            VoltDexBrandMark(size = 34.dp)
+            VoltDexBrandMark(size = 40.dp)
             Text(
                 text = "VoltDex",
                 style = MaterialTheme.typography.headlineMedium,
@@ -244,33 +222,106 @@ private fun HomeTopAppBar(
             )
         }
 
-        IconButton(
-            onClick = onHistoryClick,
-            modifier = Modifier.size(VoltDexDimens.MinTouchTarget)
+        Surface(
+            onClick = onProfileClick,
+            modifier = Modifier
+                .size(40.dp)
+                .semantics {
+                    contentDescription = "Profile"
+                },
+            shape = CircleShape,
+            color = extendedColors.avatarBackground
         ) {
-            Icon(
-                imageVector = Icons.Outlined.History,
-                contentDescription = "Recent searches",
-                tint = MaterialTheme.colorScheme.onBackground
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = userInitial,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun HomeSearchBar(
+private fun HomeSearchBanner(
     onClick: () -> Unit
 ) {
     val extendedColors = VoltDexThemeTokens.colors
-    Surface(
-        onClick = onClick,
+    val bannerGradient = Brush.linearGradient(
+        colors = listOf(extendedColors.searchBannerStart, extendedColors.searchBannerEnd)
+    )
+
+    // Top headroom allows the coiled blue wire illustration to peek slightly above the banner edge.
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(VoltDexDimens.SearchBarHeight),
-        shape = RoundedCornerShape(VoltDexDimens.SearchBarRadius),
+            .padding(top = 10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(bannerGradient)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 16.dp)
+            ) {
+                Text(
+                    text = "Find a\nproduct",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 33.sp,
+                    lineHeight = 35.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.8).sp,
+                    modifier = Modifier.fillMaxWidth(0.58f)
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                // Reserve space for the overlapping search field rendered above the wire artwork.
+                Spacer(modifier = Modifier.height(48.dp))
+            }
+        }
+
+        // Wire illustration sits on the right, breaking subtly above the top-right banner edge.
+        Image(
+            painter = painterResource(R.drawable.featured_wire_blue),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = (-6).dp, y = (-12).dp)
+                .fillMaxWidth(0.49f)
+                .aspectRatio(1.22f)
+        )
+
+        SearchField(
+            onClick = onClick,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
+        )
+    }
+}
+
+@Composable
+private fun SearchField(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = VoltDexThemeTokens.colors
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp),
+        shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(VoltDexDimens.BorderWidth, extendedColors.border),
-        shadowElevation = 0.dp,
+        border = if (dark) BorderStroke(VoltDexDimens.BorderWidth, extendedColors.border) else null,
+        shadowElevation = if (dark) 0.dp else 2.dp,
         tonalElevation = 0.dp
     ) {
         Row(
@@ -278,94 +329,21 @@ private fun HomeSearchBar(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
                 imageVector = Icons.Outlined.Search,
                 contentDescription = "Search",
-                tint = extendedColors.secondaryText,
-                modifier = Modifier.size(22.dp)
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(21.dp)
             )
             Text(
-                text = "Search products, codes or brands",
-                style = MaterialTheme.typography.bodyLarge,
+                text = "Search by name or code",
+                style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
                 color = extendedColors.secondaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-private fun RecentSearchesSection(
-    recentSearches: List<String>,
-    onSelect: (String) -> Unit,
-    onRemove: (String) -> Unit,
-    onClearAll: () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = VoltDexDimens.ScreenHorizontalPadding, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "Recent searches",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            TextButton(onClick = onClearAll) {
-                Text(
-                    text = "Clear all",
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-        }
-
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = VoltDexDimens.ScreenHorizontalPadding),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(
-                items = recentSearches,
-                key = { it }
-            ) { query ->
-                InputChip(
-                    selected = false,
-                    onClick = { onSelect(query) },
-                    label = {
-                        Text(
-                            text = query,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { onRemove(query) },
-                            modifier = Modifier.size(20.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "Remove $query",
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    },
-                    colors = InputChipDefaults.inputChipColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    border = InputChipDefaults.inputChipBorder(
-                        enabled = true,
-                        selected = false,
-                        borderColor = VoltDexThemeTokens.colors.border
-                    )
-                )
-            }
         }
     }
 }
@@ -380,126 +358,269 @@ private fun BrandsSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = VoltDexDimens.ScreenHorizontalPadding, end = 8.dp),
+                .padding(horizontal = VoltDexDimens.ScreenHorizontalPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Brands",
-                style = MaterialTheme.typography.titleMedium,
+                text = "Companies",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground
             )
-            TextButton(onClick = onViewAllClick) {
-                Text(
-                    text = "View all",
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
+            Text(
+                text = "View all",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = onViewAllClick)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = VoltDexDimens.ScreenHorizontalPadding),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        val featuredOrder = listOf("Anchor", "Havells", "Finolex", "Polycab", "Legrand", "Wipro")
+        val ordered = featuredOrder.mapNotNull { name -> companies.find { it.name.equals(name, true) } }
+        val visible = (ordered + companies).distinctBy { it.id }.take(6)
+
+        Column(
+            modifier = Modifier.padding(horizontal = VoltDexDimens.ScreenHorizontalPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(
-                items = companies,
-                key = { it.id }
-            ) { company ->
-                BrandTile(
-                    company = company,
-                    onClick = { onBrandClick(company) }
-                )
+            visible.chunked(3).forEachIndexed { row, group ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    group.forEachIndexed { index, company ->
+                        CompanyTile(
+                            company = company,
+                            index = row * 3 + index,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onBrandClick(company) }
+                        )
+                    }
+                    repeat(3 - group.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val lightTilePalette = listOf(
+    0xFFFFCB8E, // Anchor — pastel orange
+    0xFFD2F3A9, // Havells — pastel green
+    0xFFBCCBFF, // Finolex — pastel lavender blue
+    0xFFFFC3D0, // Polycab — pastel pink
+    0xFFD4EEFF, // Legrand — pastel sky blue
+    0xFFFFF0A8  // Wipro — pastel yellow
+)
+private val darkTilePalette = listOf(
+    0xFF6E431D,
+    0xFF2E5734,
+    0xFF333F78,
+    0xFF6E3249,
+    0xFF194B64,
+    0xFF705312
+)
+
+@Composable
+private fun CompanyTile(
+    company: Company,
+    index: Int,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val palette = if (dark) darkTilePalette else lightTilePalette
+    val tileStyle = when (company.name.trim().lowercase()) {
+        "anchor" -> palette[0] to R.drawable.featured_switch
+        "havells" -> palette[1] to R.drawable.featured_led_bulb
+        "finolex" -> palette[2] to R.drawable.featured_wire_blue
+        "polycab" -> palette[3] to R.drawable.featured_wire_red
+        "legrand" -> palette[4] to R.drawable.featured_mcb
+        "wipro" -> palette[5] to R.drawable.featured_recessed_led
+        else -> palette[index % palette.size] to null
+    }
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier.aspectRatio(0.92f),
+        shape = RoundedCornerShape(13.dp),
+        color = Color(tileStyle.first),
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = company.name,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.5.sp,
+                lineHeight = 17.sp,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val drawableRes = tileStyle.second
+            if (drawableRes != null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(drawableRes),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = companyMonogram(company.name),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun BrandTile(
-    company: Company,
+private fun ViewedRow(
+    product: Product,
     onClick: () -> Unit
 ) {
     val extendedColors = VoltDexThemeTokens.colors
     Surface(
         onClick = onClick,
-        modifier = Modifier.width(104.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = VoltDexDimens.ScreenHorizontalPadding,
+                vertical = 4.dp
+            ),
         shape = RoundedCornerShape(VoltDexDimens.CardRadius),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(VoltDexDimens.BorderWidth, extendedColors.border),
-        shadowElevation = 0.dp
+        border = BorderStroke(VoltDexDimens.BorderWidth, extendedColors.border)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .heightIn(min = 66.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
+            if (LocalInspectionMode.current) {
+                val res = when {
+                    product.category.equals("LED lights", ignoreCase = true) -> R.drawable.featured_led_bulb
+                    product.category.equals("Wires", ignoreCase = true) -> R.drawable.featured_wire_blue
+                    product.category.equals("MCBs", ignoreCase = true) -> R.drawable.featured_mcb
+                    else -> R.drawable.featured_switch
+                }
+                Image(
+                    painter = painterResource(res),
+                    contentDescription = product.productName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(48.dp)
+                )
+            } else {
+                ProductThumbnail(
+                    product = product,
+                    size = 48.dp,
+                    cornerRadius = 10.dp,
+                    innerPadding = 2.dp,
+                    overrideContainerColor = Color.Transparent,
+                    showBorder = false
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = companyMonogram(company.name),
-                    style = MaterialTheme.typography.labelLarge,
+                    text = product.productName,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = product.companyName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = extendedColors.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Text(
-                text = company.name,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
+                text = PriceFormatter.formatPaiseToInr(product.pricePaise).removeSuffix(".00"),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = extendedColors.price
             )
         }
     }
 }
 
+@Preview(name = "Home • Light", widthDp = 390, heightDp = 820)
+@Preview(
+    name = "Home • Dark",
+    widthDp = 390,
+    heightDp = 820,
+    uiMode = Configuration.UI_MODE_NIGHT_YES
+)
 @Composable
-private fun CategoryTile(
-    category: CategorySummary,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val extendedColors = VoltDexThemeTokens.colors
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(98.dp),
-        shape = RoundedCornerShape(VoltDexDimens.CardRadius),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(VoltDexDimens.BorderWidth, extendedColors.border),
-        shadowElevation = 0.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = categoryIconFor(category.name),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp)
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = categoryDisplayLabel(category.name),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+private fun HomePreview() {
+    val companies = listOf("Anchor", "Havells", "Finolex", "Polycab", "Legrand", "Wipro")
+        .mapIndexed { index, name -> Company(index.toLong() + 1L, name, "", 0L) }
+    val sample = Product(
+        id = 1L, companyId = 1L, companyName = "Anchor", productName = "6A One Way Switch",
+        productCode = "P6", category = "Switches", series = "Penta", description = "",
+        colour = "White", currentRating = "6A", voltage = "240V", moduleCount = 1,
+        pricePaise = 6500L, priceType = "DEMO", packingQuantity = 1, unit = "piece",
+        lastUpdatedTimestamp = 0L, isDemo = true
+    )
+    VoltDexTheme {
+        HomeScreen(
+            uiState = HomeUiState(isLoading = false, companies = companies),
+            listState = rememberLazyListState(),
+            recentlyViewed = listOf(
+                sample,
+                sample.copy(
+                    id = 2L, companyId = 2L, companyName = "Philips", productName = "9W LED Bulb",
+                    category = "LED lights", pricePaise = 12000L
+                )
+            ),
+            signedInEmail = "user@example.invalid",
+            onSearchBarClick = {},
+            onRecentSearchClick = {},
+            onRemoveRecentSearch = {},
+            onClearRecentSearches = {},
+            onBrandClick = {},
+            onViewAllBrandsClick = {},
+            onCategoryClick = {},
+            onRetry = {},
+            onProductClick = {},
+            bottomContentPadding = 24.dp
+        )
     }
 }
